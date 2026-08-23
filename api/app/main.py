@@ -46,6 +46,14 @@ def on_startup() -> None:
     from app.core.database import ensure_schema
 
     ensure_schema()
+    from app.core.database import SessionLocal
+    from app.services.auto_apply_service import recover_interrupted_batches
+
+    db = SessionLocal()
+    try:
+        recover_interrupted_batches(db)
+    finally:
+        db.close()
 
 
 @app.get("/api/health")

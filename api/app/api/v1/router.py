@@ -3,6 +3,7 @@ from fastapi import APIRouter
 
 from app.api.v1 import (
     applications,
+    auto_apply,
     auth,
     companies,
     interviews,
@@ -27,6 +28,7 @@ api_router.include_router(preferences.router, prefix="/preferences", tags=["求�
 api_router.include_router(jobs.router, prefix="/jobs", tags=["岗位"])
 api_router.include_router(companies.router, prefix="/companies", tags=["公司"])
 api_router.include_router(recommendations.router, prefix="/recommendations", tags=["推荐"])
+api_router.include_router(auto_apply.router, prefix="/auto-apply", tags=["自动投递"])
 api_router.include_router(applications.router, prefix="/applications", tags=["投递"])
 api_router.include_router(interviews.router, prefix="/interviews", tags=["面试"])
 api_router.include_router(interview_sessions.router, prefix="/interview-sessions", tags=["面试会话"])

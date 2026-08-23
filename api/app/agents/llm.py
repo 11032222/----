@@ -7,6 +7,7 @@
 import json
 import logging
 import re
+from urllib.parse import urlparse
 
 import httpx
 
@@ -51,6 +52,34 @@ def _content_type(content) -> str:
 def _is_vision_model(model: str | None) -> bool:
     model = (model or "").lower()
     return any(keyword in model for keyword in VISION_MODEL_KEYWORDS)
+
+
+def _provider_error_message(response: httpx.Response) -> str:
+    """提取服务商错误信息，避免把整段 JSON/HTML 原样展示给用户。"""
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+
+    candidates = []
+    if isinstance(payload, dict):
+        candidates.extend((payload.get("message"), payload.get("detail")))
+        error = payload.get("error")
+        if isinstance(error, dict):
+            candidates.extend((error.get("message"), error.get("detail"), error.get("code")))
+        else:
+            candidates.append(error)
+
+    candidates.append(response.text)
+    for value in candidates:
+        if not isinstance(value, str) or not value.strip():
+            continue
+        message = re.sub(r"\s+", " ", value).strip()
+        # HTML 错误页可读性差，也可能包含网关内部信息，不直接透传。
+        if message.startswith("<"):
+            continue
+        return message[:240]
+    return ""
 
 
 def get_user_llm_config(user_id: int | None) -> dict | None:
@@ -352,6 +381,143 @@ class LLMService:
         return self._chat_openai(
             cfg["base_url"], cfg.get("api_key", ""), cfg["model"], messages, temperature, json_mode
         )
+
+    def diagnose_config(self, cfg: dict) -> dict:
+        """按配置、地址、鉴权、模型、响应五个阶段检测模型服务。
+
+        该方法刻意不复用 ``chat_text``：后者为了业务降级会吞掉异常，设置页需要
+        保留 HTTP 状态码和网络异常类型，才能告诉用户具体卡在哪一步。
+        """
+        import time
+
+        started = time.time()
+        protocol = (cfg.get("protocol") or "openai-compatible").strip().lower()
+        base_url = (cfg.get("base_url") or "").strip().rstrip("/")
+        model = (cfg.get("model") or "").strip()
+        api_key = (cfg.get("api_key") or "").strip()
+        local = any(marker in base_url.lower() for marker in _LOCAL_BASE_URL_MARKERS)
+        steps = []
+
+        def step(key, label, status, message, **extra):
+            item = {"key": key, "label": label, "status": status, "message": message}
+            item.update(extra)
+            steps.append(item)
+
+        if protocol not in {"openai-compatible", "anthropic", "gemini"}:
+            step("config", "配置校验", "failed", f"不支持的协议：{protocol or '未填写'}")
+            return {"ok": False, "phase": "config", "error_code": "UNSUPPORTED_PROTOCOL", "error": "请选择支持的协议", "steps": steps, "latency_ms": int((time.time() - started) * 1000)}
+        if not base_url:
+            step("config", "配置校验", "failed", "请填写 Base URL")
+            return {"ok": False, "phase": "config", "error_code": "MISSING_BASE_URL", "error": "请填写 Base URL", "steps": steps, "latency_ms": int((time.time() - started) * 1000)}
+        parsed = urlparse(base_url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            step("config", "配置校验", "failed", "Base URL 必须是完整的 http(s) 地址")
+            return {"ok": False, "phase": "config", "error_code": "INVALID_BASE_URL", "error": "Base URL 格式不正确", "steps": steps, "latency_ms": int((time.time() - started) * 1000)}
+        if not model:
+            step("config", "配置校验", "failed", "请填写模型名称")
+            return {"ok": False, "phase": "config", "error_code": "MISSING_MODEL", "error": "请填写模型名称", "steps": steps, "latency_ms": int((time.time() - started) * 1000)}
+        if not api_key and not local:
+            step("config", "配置校验", "failed", "非本机服务必须填写 API Key")
+            return {"ok": False, "phase": "config", "error_code": "MISSING_API_KEY", "error": "请填写 API Key", "steps": steps, "latency_ms": int((time.time() - started) * 1000)}
+        step("config", "配置校验", "success", "协议、地址、模型和密钥格式正常")
+
+        try:
+            endpoint = self._endpoint(base_url, protocol, model)
+            endpoint_parsed = urlparse(endpoint)
+            if endpoint_parsed.scheme not in {"http", "https"} or not endpoint_parsed.netloc:
+                raise ValueError("生成的请求地址无效")
+            step("endpoint", "接口地址", "success", endpoint, endpoint=endpoint)
+        except Exception as exc:  # noqa: BLE001
+            step("endpoint", "接口地址", "failed", str(exc))
+            return {"ok": False, "phase": "endpoint", "error_code": "INVALID_ENDPOINT", "error": "接口地址生成失败，请检查 Base URL", "steps": steps, "latency_ms": int((time.time() - started) * 1000)}
+
+        headers = {"Content-Type": "application/json"}
+        params = None
+        if protocol == "anthropic":
+            headers.update({"x-api-key": api_key, "anthropic-version": "2023-06-01"})
+            payload = {"model": model, "max_tokens": 64, "temperature": 0, "messages": [{"role": "user", "content": [{"type": "text", "text": "请仅回复：连接成功"}]}]}
+        elif protocol == "gemini":
+            params = {"key": api_key} if api_key else None
+            payload = {"contents": [{"role": "user", "parts": [{"text": "请仅回复：连接成功"}]}], "generationConfig": {"temperature": 0}}
+        else:
+            headers["Authorization"] = f"Bearer {api_key}"
+            payload = {"model": model, "messages": [{"role": "user", "content": "请仅回复：连接成功"}], "temperature": 0}
+
+        try:
+            with httpx.Client(timeout=30) as client:
+                response = client.post(endpoint, headers=headers, params=params, json=payload)
+        except httpx.TimeoutException:
+            step("network", "网络连接", "failed", "请求超时，请检查服务是否可访问")
+            return {"ok": False, "phase": "network", "error_code": "TIMEOUT", "error": "请求超时，请检查网络或服务地址", "steps": steps, "latency_ms": int((time.time() - started) * 1000)}
+        except httpx.RequestError as exc:
+            step("network", "网络连接", "failed", f"无法连接到服务：{exc.__class__.__name__}")
+            return {"ok": False, "phase": "network", "error_code": "NETWORK_ERROR", "error": "无法连接到模型服务，请检查地址、端口和网络", "steps": steps, "latency_ms": int((time.time() - started) * 1000)}
+        except Exception as exc:  # noqa: BLE001
+            step("network", "网络连接", "failed", str(exc))
+            return {"ok": False, "phase": "network", "error_code": "REQUEST_ERROR", "error": "发起模型请求失败", "steps": steps, "latency_ms": int((time.time() - started) * 1000)}
+
+        if response.status_code in {401, 403}:
+            step("auth", "身份认证", "failed", f"服务返回 HTTP {response.status_code}，API Key 无效或权限不足", status_code=response.status_code)
+            return {"ok": False, "phase": "auth", "error_code": f"HTTP_{response.status_code}", "error": "API Key 无效、已过期或没有调用权限", "steps": steps, "status_code": response.status_code, "latency_ms": int((time.time() - started) * 1000)}
+        if response.status_code >= 400:
+            provider_message = _provider_error_message(response)
+            looks_model = response.status_code in {400, 404} and any(word in provider_message.lower() for word in ("model", "deployment", "不存在", "not found"))
+            phase = "model" if looks_model else "http"
+            label = "模型名称" if looks_model else "服务响应"
+            user_error = "模型名称不存在或服务拒绝了请求" if looks_model else f"模型服务返回 HTTP {response.status_code}"
+            guidance = ""
+
+            if response.status_code == 429:
+                label = "调用额度"
+                user_error = "请求过于频繁或账户额度不足（HTTP 429）"
+                guidance = "请稍后重试，并检查服务商账户余额、配额和限流规则"
+            elif response.status_code in {408, 504}:
+                label = "服务超时"
+                user_error = f"模型服务响应超时（HTTP {response.status_code}）"
+                guidance = "请稍后重试，并检查服务商状态或网关超时设置"
+            elif response.status_code == 503:
+                label = "服务可用性"
+                user_error = "模型服务暂时不可用（HTTP 503）"
+                guidance = "请稍后重试，并检查服务商状态及当前模型是否有可用实例"
+            elif response.status_code in {500, 502}:
+                label = "服务可用性"
+                user_error = f"模型服务或其上游网关异常（HTTP {response.status_code}）"
+                guidance = "请稍后重试；若持续失败，请检查 Base URL 和服务商控制台"
+
+            detail_parts = [f"HTTP {response.status_code}"]
+            if guidance:
+                detail_parts.append(guidance)
+            if provider_message:
+                detail_parts.append(f"服务商信息：{provider_message}")
+            step(phase, label, "failed", "；".join(detail_parts), status_code=response.status_code)
+            return {
+                "ok": False,
+                "phase": phase,
+                "error_code": "MODEL_NOT_FOUND" if looks_model else f"HTTP_{response.status_code}",
+                "error": f"{user_error}。{guidance}" if guidance else user_error,
+                "steps": steps,
+                "status_code": response.status_code,
+                "latency_ms": int((time.time() - started) * 1000),
+            }
+        step("auth", "身份认证", "success", "服务已接受请求")
+
+        try:
+            data = response.json()
+            if protocol == "anthropic":
+                reply = ((data.get("content") or [{}])[0].get("text") or "").strip()
+            elif protocol == "gemini":
+                reply = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [{}])[0].get("text", "").strip()
+            else:
+                reply = ((((data.get("choices") or [{}])[0].get("message") or {}).get("content")) or "").strip()
+        except (ValueError, KeyError, IndexError, TypeError):
+            step("response", "响应解析", "failed", "服务返回的内容不是可识别的模型响应")
+            return {"ok": False, "phase": "response", "error_code": "INVALID_RESPONSE", "error": "服务已响应，但返回格式不符合当前协议", "steps": steps, "latency_ms": int((time.time() - started) * 1000)}
+        if not reply:
+            step("response", "响应解析", "failed", "模型返回了空内容")
+            return {"ok": False, "phase": "response", "error_code": "EMPTY_RESPONSE", "error": "服务已响应，但模型没有返回内容", "steps": steps, "latency_ms": int((time.time() - started) * 1000)}
+        step("model", "模型调用", "success", f"模型 {model} 可用")
+        step("response", "响应解析", "success", "已收到有效回复")
+        return {"ok": True, "phase": "success", "error_code": "", "error": "", "steps": steps, "latency_ms": int((time.time() - started) * 1000), "reply": reply[:120]}
 
     def chat_json(
         self,

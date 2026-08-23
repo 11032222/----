@@ -1,5 +1,4 @@
 """岗位接口。"""
-import json
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy import or_
@@ -11,62 +10,26 @@ from app.models.application import Application
 from app.models.company import Company
 from app.models.favorite import Favorite
 from app.models.job import Job
-from app.models.match_result import MatchResult
 from app.models.user import User
-from app.schemas.job import JobImportRequest, JobOut, MatchOut
+from app.models.user_job import UserJob
+from app.services.agent_service import create_task
+from app.schemas.job import JobImportRequest, JobOut
+from app.services.job_view_service import job_to_out
 
 router = APIRouter()
 
 
-def _to_out(
-    job: Job,
-    db: Session,
-    user_id: int,
-    include_match: bool = True,
-    profile_id: int | None = None,
-) -> JobOut:
-    from app.services.job_text import format_job_text, split_job_description
-
-    out = JobOut.model_validate(job)
-    if job.company_id:
-        company = db.get(Company, job.company_id)
-        out.company_name = company.name if company else None
-        if company and not out.industry:
-            out.industry = company.industry
-    try:
-        out.tags = json.loads(job.tags or "[]")
-    except (json.JSONDecodeError, TypeError):
-        out.tags = []
-    out.description = format_job_text(job.description) or job.description
-    duties = format_job_text(job.responsibilities) or job.responsibilities
-    reqs = format_job_text(job.requirements) or job.requirements
-    if out.description and not (duties and reqs):
-        split_d, split_r = split_job_description(out.description)
-        duties = duties or split_d
-        reqs = reqs or split_r
-    out.responsibilities = duties
-    out.requirements = reqs
-    out.is_favorite = (
-        db.query(Favorite)
-        .filter(Favorite.user_id == user_id, Favorite.job_id == job.id)
-        .first()
-        is not None
+def _get_user_job(
+    db: Session, user_id: int, job_id: int, *, active_only: bool = True
+) -> tuple[Job, UserJob] | None:
+    query = (
+        db.query(Job, UserJob)
+        .join(UserJob, UserJob.job_id == Job.id)
+        .filter(UserJob.user_id == user_id, UserJob.job_id == job_id)
     )
-    out.is_applied = (
-        db.query(Application)
-        .filter(Application.user_id == user_id, Application.job_id == job.id)
-        .first()
-        is not None
-    )
-    if include_match and profile_id:
-        match = (
-            db.query(MatchResult)
-            .filter(MatchResult.profile_id == profile_id, MatchResult.job_id == job.id)
-            .first()
-        )
-        if match:
-            out.match = MatchOut.model_validate(match)
-    return out
+    if active_only:
+        query = query.filter(UserJob.is_active.is_(True), Job.is_active.is_(True))
+    return query.first()
 
 
 @router.get("", response_model=dict)
@@ -84,9 +47,11 @@ def list_jobs(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    query = db.query(Job).filter(
+    query = db.query(Job).join(UserJob, UserJob.job_id == Job.id).filter(
         Job.is_active.is_(True),
         or_(Job.status.is_(None), Job.status.notin_(["CLOSED", "EXPIRED", "OFFLINE"])),
+        UserJob.user_id == current_user.id,
+        UserJob.is_active.is_(True),
     )
     if keyword:
         like = f"%{keyword}%"
@@ -127,7 +92,7 @@ def list_jobs(
         .first()
     )
     items = [
-        _to_out(j, db, current_user.id, profile_id=profile.id if profile else None)
+        job_to_out(j, db, current_user.id, profile_id=profile.id if profile else None)
         for j in jobs
     ]
     return {"total": total, "page": page, "page_size": page_size, "items": items}
@@ -139,8 +104,7 @@ def add_favorite(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    job = db.get(Job, job_id)
-    if job is None:
+    if _get_user_job(db, current_user.id, job_id) is None:
         raise HTTPException(status_code=404, detail="岗位不存在")
     exists = (
         db.query(Favorite)
@@ -171,16 +135,90 @@ def remove_favorite(
     return {"message": "已取消收藏"}
 
 
+@router.delete("/{job_id}")
+def delete_job(
+    job_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """从当前用户岗位池移除，不影响其他用户或岗位主数据。"""
+    if _get_user_job(db, current_user.id, job_id, active_only=False) is None:
+        raise HTTPException(status_code=404, detail="岗位不存在")
+    relations = (
+        db.query(UserJob)
+        .filter(UserJob.user_id == current_user.id, UserJob.job_id == job_id)
+        .all()
+    )
+    for relation in relations:
+        relation.is_active = False
+        relation.status = "CLOSED"
+    db.commit()
+    return {"message": "已从当前用户岗位池移除"}
+
+
+@router.delete("")
+def clear_jobs(
+    source: str | None = Query(default=None, description="按平台清除：zhaopin/zhipin/mock"),
+    status: str | None = Query(default=None, description="按状态清除：CLOSED/EXPIRED/ACTIVE"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """批量清除岗位。不传筛选条件时清除全部非活跃岗位（CLOSED/EXPIRED）。
+
+    有关联投递或收藏的岗位会被跳过，避免误删用户在意的记录。
+    """
+    query = (
+        db.query(UserJob)
+        .join(Job, UserJob.job_id == Job.id)
+        .filter(UserJob.user_id == current_user.id, UserJob.is_active.is_(True))
+    )
+    if source:
+        query = query.filter(Job.source == source)
+    if status:
+        query = query.filter(UserJob.status == status)
+    elif not source:
+        # 无任何条件时只清已下线的，避免误删活跃岗位
+        query = query.filter(UserJob.status.in_(["CLOSED", "EXPIRED"]))
+    relations = query.all()
+    count = 0
+    skipped = 0
+    for relation in relations:
+        has_application = (
+            db.query(Application)
+            .filter(Application.user_id == current_user.id, Application.job_id == relation.job_id)
+            .first()
+        )
+        has_favorite = (
+            db.query(Favorite)
+            .filter(Favorite.user_id == current_user.id, Favorite.job_id == relation.job_id)
+            .first()
+        )
+        if has_application or has_favorite:
+            skipped += 1
+            continue
+        relation.is_active = False
+        relation.status = "CLOSED"
+        count += 1
+    db.commit()
+    msg = f"已清除 {count} 条岗位"
+    if skipped:
+        msg += f"（跳过 {skipped} 条有关联投递/收藏的岗位）"
+    return {"message": msg, "count": count, "skipped": skipped}
+
+
 @router.get("/collectors")
 def list_collectors():
     """采集器状态：哪些平台可用、BOSS 调试 Chrome 是否在线。"""
     from app.collectors.registry import PLATFORM_LABELS, supported_platforms
     from app.collectors.zhipin import zhipin_ready
+    from app.collectors.zhaopin import zhaopin_ready
 
     items = []
     for pid in supported_platforms():
         if pid == "zhipin":
             items.append(zhipin_ready())
+        elif pid == "zhaopin":
+            items.append(zhaopin_ready())
         else:
             items.append({"id": pid, "name": PLATFORM_LABELS.get(pid, pid), "ready": True, "hint": None})
     return {"items": items}
@@ -193,6 +231,17 @@ def launch_zhipin_chrome(current_user: User = Depends(get_current_user)):
 
     try:
         return launch_debug_chrome()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/collectors/zhaopin/launch")
+def launch_zhaopin_login(current_user: User = Depends(get_current_user)):
+    """在已运行的调试 Chrome 中打开智联招聘登录页。"""
+    from app.collectors.zhaopin import navigate_zhaopin_login
+
+    try:
+        return navigate_zhaopin_login()
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -253,18 +302,33 @@ def import_jobs(
         db.add(source)
         db.commit()
         db.refresh(source)
+        task = create_task(
+            db, current_user.id, "JOB_SEARCH",
+            initial_status="QUEUED",
+            job_source_id=source.id, platform=platform,
+        )
+        source.agent_task_id = task.id
+        db.commit()
         source_ids.append(source.id)
-        tasks.append({"platform": platform, "job_source_id": source.id, "status": "QUEUED"})
+        tasks.append({
+            "platform": platform,
+            "job_source_id": source.id,
+            "agent_task_id": task.id,
+            "status": "QUEUED",
+        })
         labels.append(PLATFORM_LABELS.get(platform, platform))
 
-    def _run_imports(ids: list[int]) -> None:
+    task_ids = [item["agent_task_id"] for item in tasks]
+
+    def _run_imports(ids: list[int], ids_tasks: list[int]) -> None:
         from concurrent.futures import ThreadPoolExecutor
+        from app.services.job_import_service import import_jobs_from_platform
 
         workers = max(1, min(len(ids), 3))
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            list(pool.map(import_jobs_from_platform, ids))
+            list(pool.map(import_jobs_from_platform, ids, ids_tasks))
 
-    background_tasks.add_task(_run_imports, source_ids)
+    background_tasks.add_task(_run_imports, source_ids, task_ids)
 
     salary_hint = ""
     if query["salary_min"] or query["salary_max"]:
@@ -272,6 +336,11 @@ def import_jobs(
     return {
         "message": f"已启动 {' + '.join(labels)} 采集（{query['keyword']} / {query['city']}{salary_hint}）",
         "query": query,
+        "search_plan": {
+            "keywords": query.get("keywords", []),
+            "cities": query.get("cities", []),
+            "source": query.get("source", "RULE"),
+        },
         "tasks": tasks,
         "status": "QUEUED",
     }
@@ -299,9 +368,10 @@ def get_job(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    job = db.get(Job, job_id)
-    if job is None:
+    owned = _get_user_job(db, current_user.id, job_id)
+    if owned is None:
         raise HTTPException(status_code=404, detail="岗位不存在")
+    job, _ = owned
     from app.models.profile import CandidateProfile
 
     profile = (
@@ -312,6 +382,6 @@ def get_job(
         )
         .first()
     )
-    return _to_out(
+    return job_to_out(
         job, db, current_user.id, profile_id=profile.id if profile else None
     )

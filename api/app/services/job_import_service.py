@@ -15,7 +15,9 @@ from app.models.job import Job
 from app.models.job_source import JobSource
 from app.models.preference import Preference
 from app.models.profile import CandidateProfile
-from app.services.job_text import format_job_text, split_job_description
+from app.models.user_job import UserJob
+from app.services.recommendation_service import compute_match
+from app.services.job_text import format_job_text
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +100,9 @@ def _json_list(value) -> list:
 
 
 def resolve_search_query(db: Session, user_id: int, data) -> dict:
-    """关键词/城市/薪资：请求显式值优先，否则用画像 + 求职偏好。"""
+    """关键词/城市/薪资：请求显式值优先，否则由 Job Search Agent 补全。"""
+    from app.agents.job_search_agent import job_search_agent
+
     keyword = (getattr(data, "keyword", None) or "").strip()
     city = (getattr(data, "city", None) or "").strip()
     salary_min = getattr(data, "salary_min", None)
@@ -116,12 +120,15 @@ def resolve_search_query(db: Session, user_id: int, data) -> dict:
         if not keyword:
             positions = _json_list(pref.target_positions if pref else None)
             keywords = _json_list(pref.keywords if pref else None)
-            keyword = (
-                (positions[0] if positions else "")
-                or (profile.title if profile else "")
-                or (keywords[0] if keywords else "")
-                or (profile.skills[0].name if profile and profile.skills else "")
-            )
+            # Join ALL target positions as search keyword (platforms treat space as OR)
+            if positions:
+                keyword = " ".join(positions)
+            elif profile and profile.title:
+                keyword = profile.title
+            elif keywords:
+                keyword = " ".join(keywords[:3])
+            elif profile and profile.skills:
+                keyword = profile.skills[0].name
         if not city:
             cities = _json_list(pref.cities if pref else None)
             city = (cities[0] if cities else "") or (profile.city if profile else "")
@@ -130,15 +137,29 @@ def resolve_search_query(db: Session, user_id: int, data) -> dict:
         if salary_max is None and pref:
             salary_max = pref.salary_max
 
-    keyword = keyword or "Java"
-    city = city or "北京"
-    pages = max(1, min(int(getattr(data, "pages", 1) or 1), 5))
+    profile_data = {
+        "title": profile.title if profile else None,
+        "city": profile.city if profile else None,
+        "skills": [{"name": skill.name} for skill in (profile.skills if profile else [])],
+    }
+    preference_data = {
+        "target_positions": pref.target_positions if pref else None,
+        "keywords": pref.keywords if pref else None,
+        "cities": pref.cities if pref else None,
+        "salary_min": pref.salary_min if pref else None,
+        "salary_max": pref.salary_max if pref else None,
+    }
+    plan = job_search_agent.plan(
+        profile_data if use_profile else {},
+        preference_data if use_profile else {},
+        keyword=keyword or None,
+        city=city or None,
+        salary_min=salary_min,
+        salary_max=salary_max,
+        pages=getattr(data, "pages", 1),
+    )
     return {
-        "keyword": keyword,
-        "city": city,
-        "salary_min": salary_min,
-        "salary_max": salary_max,
-        "pages": pages,
+        **plan.as_dict(),
         "from_profile": use_profile,
     }
 
@@ -157,6 +178,15 @@ def _salary_overlap(job: dict, salary_min: int | None, salary_max: int | None) -
     return True
 
 
+def _job_type_match(job: dict, pref_job_types: list | None) -> bool:
+    if not pref_job_types:
+        return True
+    jt = (job.get("job_type") or "").strip()
+    if not jt:
+        return True
+    return jt in pref_job_types
+
+
 def _apply_company_info(company: Company, info: dict | None) -> None:
     if not info:
         return
@@ -168,6 +198,12 @@ def _apply_company_info(company: Company, info: dict | None) -> None:
         company.company_type = info["company_type"]
     if info.get("address") and not company.address:
         company.address = info["address"]
+    if info.get("registered_capital") and not company.registered_capital:
+        company.registered_capital = info["registered_capital"]
+    if info.get("social_insurance_count") and not company.social_insurance_count:
+        company.social_insurance_count = info["social_insurance_count"]
+    if info.get("website") and not company.website:
+        company.website = info["website"]
     if info.get("logo_url") and not company.logo_url:
         company.logo_url = info["logo_url"]
     desc = info.get("description")
@@ -189,6 +225,9 @@ def _get_or_create_company(db: Session, name: str, info: dict | None) -> Company
         company_type=info.get("company_type"),
         scale=info.get("scale"),
         address=info.get("address"),
+        registered_capital=info.get("registered_capital"),
+        social_insurance_count=info.get("social_insurance_count"),
+        website=info.get("website"),
         description=info.get("description"),
         logo_url=info.get("logo_url"),
         profile_status="NOT_ANALYZED",
@@ -200,12 +239,6 @@ def _get_or_create_company(db: Session, name: str, info: dict | None) -> Company
 
 def _fill_job_row(row: Job, job: dict, company: Company | None) -> None:
     desc = format_job_text(job.get("description"))
-    duties = format_job_text(job.get("responsibilities")) or None
-    reqs = format_job_text(job.get("requirements")) or None
-    if desc and not (duties and reqs):
-        split_d, split_r = split_job_description(desc)
-        duties = duties or split_d
-        reqs = reqs or split_r
     status = (job.get("status") or "ACTIVE").upper()
     if status not in ("ACTIVE", "CLOSED", "EXPIRED"):
         status = "ACTIVE"
@@ -221,10 +254,6 @@ def _fill_job_row(row: Job, job: dict, company: Company | None) -> None:
     row.job_type = job.get("job_type")
     row.industry = job.get("industry")
     row.tags = _json_dumps(job.get("tags", [])) or row.tags
-    if duties:
-        row.responsibilities = duties
-    if reqs:
-        row.requirements = reqs
     if desc:
         row.description = desc
     row.publish_time = job.get("publish_time") or row.publish_time
@@ -235,13 +264,88 @@ def _fill_job_row(row: Job, job: dict, company: Company | None) -> None:
     row.updated_at = datetime.now()
 
 
-def import_jobs_from_platform(job_source_id: int) -> dict:
+def _upsert_user_job(db: Session, user_id: int, job: Job, source: JobSource) -> UserJob:
+    """建立/刷新当前用户的岗位可见关系；岗位正文仍由 Job 主表复用。"""
+    relation = (
+        db.query(UserJob)
+        .filter(UserJob.user_id == user_id, UserJob.job_id == job.id)
+        .first()
+    )
+    if relation is None:
+        relation = UserJob(user_id=user_id, job_id=job.id)
+        db.add(relation)
+    relation.job_source_id = source.id
+    relation.is_active = bool(job.is_active)
+    relation.status = job.status or ("ACTIVE" if job.is_active else "CLOSED")
+    relation.last_seen_at = datetime.now()
+    return relation
+
+
+def _infer_closed_jobs(db: Session, source: JobSource, seen_source_ids: set[str]) -> int:
+    """推断已下线岗位。
+
+    范围：与当前采集任务同平台、同关键词、同城市的所有历史采集任务关联的 ACTIVE 岗位中，
+    source_job_id 不在本次结果集里的，标记为 CLOSED。只推断有 job_source_id 的岗位，
+    避免误伤用不同条件采集的岗位。
+    """
+    related_source_ids = [
+        s.id
+        for s in db.query(JobSource)
+        .filter(
+            JobSource.platform == source.platform,
+            JobSource.keyword == source.keyword,
+            JobSource.city == source.city,
+        )
+        .all()
+    ]
+    if not related_source_ids:
+        return 0
+    candidates = (
+        db.query(UserJob)
+        .join(Job, UserJob.job_id == Job.id)
+        .filter(
+            UserJob.user_id == source.user_id,
+            UserJob.job_source_id.in_(related_source_ids),
+            UserJob.is_active.is_(True),
+            Job.source_job_id.notin_(list(seen_source_ids)),
+        )
+        .all()
+    )
+    count = 0
+    for relation in candidates:
+        relation.status = "CLOSED"
+        relation.is_active = False
+        relation.updated_at = datetime.now()
+        count += 1
+    if count:
+        logger.info("BOSS/%s 推断下线 %s 条（关键词=%s 城市=%s）", source.platform, count, source.keyword, source.city)
+    return count
+
+
+def import_jobs_from_platform(job_source_id: int, task_id: int | None = None) -> dict:
     """执行一次采集导入（后台任务调用，独立 DB 会话）。"""
     from app.core.database import SessionLocal
 
     db = SessionLocal()
     try:
-        return _import(db, job_source_id)
+        from app.services import agent_service
+
+        task = agent_service.get_task(db, task_id)
+        if task:
+            agent_service.set_status(db, task, "RUNNING", progress=5, message="开始采集岗位")
+        result = _import(db, job_source_id)
+        if task:
+            task = agent_service.get_task(db, task.id)
+            if task:
+                if result.get("error"):
+                    agent_service.set_status(
+                        db, task, "FAILED", progress=100, error=result["error"]
+                    )
+                else:
+                    agent_service.set_status(
+                        db, task, "SUCCESS", progress=100, message="岗位采集完成"
+                    )
+        return result
     finally:
         db.close()
 
@@ -254,6 +358,7 @@ def _import(db: Session, job_source_id: int) -> dict:
     source.started_at = datetime.now()
     source.error_message = None
     db.commit()
+    pref = db.query(Preference).filter(Preference.user_id == source.user_id).first()
 
     stats = {
         "total_found": 0,
@@ -277,12 +382,20 @@ def _import(db: Session, job_source_id: int) -> dict:
         )
         stats["total_found"] = len(raw_jobs)
 
+        # 本次采集到的 source_job_id 集合，用于推断已下线岗位
+        seen_source_ids: set[str] = set()
+        seen_job_ids: set[int] = set()
         existing_hashes = set()
+        pref_job_types = _json_list(pref.job_types) if pref else []
         for job in raw_jobs:
             if not _salary_overlap(job, source.salary_min, source.salary_max):
                 stats["filtered"] += 1
                 continue
+            if not _job_type_match(job, pref_job_types):
+                stats["filtered"] += 1
+                continue
 
+            seen_source_ids.add(job["source_job_id"])
             company = _get_or_create_company(db, job["company_name"], job.get("company_info"))
             h = _dedup_hash(job)
             exists = (
@@ -296,6 +409,10 @@ def _import(db: Session, job_source_id: int) -> dict:
             if exists:
                 _fill_job_row(exists, job, company)
                 exists.dedup_hash = h
+                exists.job_source_id = source.id
+                _upsert_user_job(db, source.user_id, exists, source)
+                db.flush()
+                seen_job_ids.add(exists.id)
                 if exists.status == "CLOSED":
                     stats["closed"] += 1
                 else:
@@ -313,6 +430,10 @@ def _import(db: Session, job_source_id: int) -> dict:
                         stats["duplicated"] += 1
                 else:
                     stats["duplicated"] += 1
+                if dup is not None:
+                    _upsert_user_job(db, source.user_id, dup, source)
+                    db.flush()
+                    seen_job_ids.add(dup.id)
                 existing_hashes.add(h)
                 continue
             existing_hashes.add(h)
@@ -321,21 +442,39 @@ def _import(db: Session, job_source_id: int) -> dict:
                 source=job["source"],
                 source_job_id=job["source_job_id"],
                 dedup_hash=h,
+                job_source_id=source.id,
                 is_duplicate=False,
             )
             _fill_job_row(new_job, job, company)
             db.add(new_job)
+            db.flush()
+            _upsert_user_job(db, source.user_id, new_job, source)
+            seen_job_ids.add(new_job.id)
             if new_job.status == "CLOSED":
                 stats["closed"] += 1
             else:
                 stats["imported"] += 1
 
         db.commit()
+        # 推断下线：同平台 + 同关键词 + 同城市的历史岗位，本次未再出现的标记 CLOSED
+        if seen_source_ids and stats["imported"] + stats["updated"] > 0:
+            stats["inferred_closed"] = _infer_closed_jobs(
+                db, source, seen_source_ids
+            )
+        else:
+            stats["inferred_closed"] = 0
+        db.commit()
         source.total_found = stats["total_found"]
         source.imported_count = stats["imported"]
         source.status = "SUCCESS"
         source.finished_at = datetime.now()
         db.commit()
+
+        # 自动匹配：对新导入的岗位跑规则引擎评分（不调 LLM，避免批量 API 开销）
+        matched = _auto_match_imported(db, source.user_id, seen_job_ids)
+        if matched:
+            logger.info("自动匹配完成 %s: %s 条", source.platform, matched)
+
         logger.info("采集导入完成 %s: %s", source.platform, stats)
         return stats
     except Exception as exc:  # noqa: BLE001
@@ -349,6 +488,37 @@ def _import(db: Session, job_source_id: int) -> dict:
             db.commit()
         stats["error"] = str(exc)
         return stats
+
+
+def _auto_match_imported(db: Session, user_id: int, seen_job_ids: set[int]) -> int:
+    """对本次导入的岗位自动跑规则引擎匹配（不调 LLM）。"""
+    profile = (
+        db.query(CandidateProfile)
+        .filter(CandidateProfile.user_id == user_id, CandidateProfile.is_current.is_(True))
+        .first()
+    )
+    if profile is None:
+        return 0
+    pref = db.query(Preference).filter(Preference.user_id == user_id).first()
+    jobs = (
+        db.query(Job)
+        .join(UserJob, UserJob.job_id == Job.id)
+        .filter(
+            UserJob.user_id == user_id,
+            UserJob.is_active.is_(True),
+            Job.id.in_(list(seen_job_ids)),
+            Job.is_active.is_(True),
+        )
+        .all()
+    )
+    count = 0
+    for job in jobs:
+        try:
+            compute_match(db, user_id, profile, job, pref, skip_llm=True)
+            count += 1
+        except Exception:  # noqa: BLE001
+            logger.warning("自动匹配失败 job_id=%s", job.id)
+    return count
 
 
 def _json_dumps(value) -> str:

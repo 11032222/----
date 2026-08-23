@@ -1,4 +1,4 @@
-import request from './request'
+import request, { streamJsonLines } from './request'
 
 // ===== 认证 =====
 export const register = (data) => request.post('/auth/register', data)
@@ -17,6 +17,7 @@ export const uploadResume = (file) => {
 export const getResumes = () => request.get('/resumes')
 export const parseResume = (id) => request.post(`/resumes/${id}/parse`)
 export const deleteResume = (id) => request.delete(`/resumes/${id}`)
+export const activateResume = (id) => request.post(`/resumes/${id}/activate`)
 
 // ===== 求职画像 =====
 export const getProfiles = () => request.get('/profiles')
@@ -38,16 +39,20 @@ export const deleteSkill = (profileId, skillId) =>
 // ===== 求职偏好 =====
 export const getPreference = () => request.get('/preferences')
 export const savePreference = (data) => request.put('/preferences', data)
+export const syncPreferenceFromProfile = () => request.post('/preferences/sync-from-profile')
 
 // ===== 岗位 =====
 export const getJobs = (params) => request.get('/jobs', { params })
 export const getJob = (id) => request.get(`/jobs/${id}`)
+export const deleteJob = (id) => request.delete(`/jobs/${id}`)
+export const clearJobs = (params) => request.delete('/jobs', { params })
 export const addFavorite = (id) => request.post(`/jobs/${id}/favorite`)
 export const removeFavorite = (id) => request.delete(`/jobs/${id}/favorite`)
 export const importJobs = (data) => request.post('/jobs/import', data)
 export const getJobSources = () => request.get('/jobs/sources')
 export const getCollectors = () => request.get('/jobs/collectors')
 export const launchZhipinChrome = () => request.post('/jobs/collectors/zhipin/launch')
+export const navigateZhaopinLogin = () => request.post('/jobs/collectors/zhaopin/launch')
 
 // ===== 公司 =====
 export const getCompany = (id) => request.get(`/companies/${id}`)
@@ -55,13 +60,26 @@ export const researchCompany = (id) => request.post(`/companies/${id}/research`)
 
 // ===== 推荐 =====
 export const getRecommendations = (params) => request.get('/recommendations', { params })
+export const streamRecommendations = (params, options = {}) =>
+  streamJsonLines('/recommendations/stream', { params, ...options })
 export const matchJob = (jobId) => request.post(`/recommendations/jobs/${jobId}/match`)
+
+// ===== 推荐后自动批量投递 =====
+export const previewAutoApply = (data) =>
+  request.post('/auto-apply/preview', data, { timeout: 120000 })
+export const createAutoApplyBatch = (data) => request.post('/auto-apply/batches', data)
+export const getLatestAutoApplyBatch = () => request.get('/auto-apply/batches/latest')
+export const getAutoApplyBatch = (id) => request.get(`/auto-apply/batches/${id}`)
+export const cancelAutoApplyBatch = (id) => request.post(`/auto-apply/batches/${id}/cancel`)
+export const resumeAutoApplyBatch = (id) => request.post(`/auto-apply/batches/${id}/resume`)
 
 // ===== 投递 =====
 export const createApplication = (data) => request.post('/applications', data)
 export const getApplications = (params) => request.get('/applications', { params })
 export const getApplication = (id) => request.get(`/applications/${id}`)
 export const submitApplication = (id) => request.post(`/applications/${id}/submit`)
+export const submitPlatformApplication = (id, data = {}) =>
+  request.post(`/applications/${id}/platform-submit`, data)
 export const updateApplicationStatus = (id, data) =>
   request.post(`/applications/${id}/status`, data)
 
@@ -136,4 +154,4 @@ export const activateModelConfig = (id) => request.post(`/settings/models/${id}/
 export const testModelConfigById = (id) => request.post(`/settings/models/${id}/test`)
 
 // ===== 简历修改建议 =====
-export const getProfileSuggestions = (profileId) => request.post(`/profiles/${profileId}/suggestions`)
+export const getProfileSuggestions = (profileId, jobId) => request.post(`/profiles/${profileId}/suggestions`, null, { params: { job_id: jobId || undefined } })

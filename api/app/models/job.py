@@ -43,6 +43,10 @@ class Job(Base):
     source_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
     source_job_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     dedup_hash: Mapped[str | None] = mapped_column(String(32), index=True, nullable=True)
+    # 历史兼容字段：记录最近一次导入来源；权限与用户可见范围由 UserJob 负责。
+    job_source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("job_sources.id"), nullable=True, index=True
+    )
     is_duplicate: Mapped[bool] = mapped_column(default=False)
     duplicate_group_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     is_active: Mapped[bool] = mapped_column(default=True)

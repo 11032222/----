@@ -17,7 +17,7 @@ rem --- Backend: skip if already running ---
 powershell -NoProfile -Command "try{$r=Invoke-WebRequest -Uri 'http://127.0.0.1:8000/docs' -UseBasicParsing -TimeoutSec 2; exit 0}catch{exit 1}" >nul 2>&1
 if not errorlevel 1 goto backend_already
 echo [1/3] Starting backend API (port 8000) ...
-start "JobFlow-API" cmd /k "cd /d "%API_DIR%" && "%PY%" -m uvicorn app.main:app --host 127.0.0.1 --port 8000"
+start "JobFlow-API" cmd /k "cd /d "%API_DIR%" && "%PY%" -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload"
 goto check_front
 
 :backend_already
@@ -47,7 +47,7 @@ echo ============================================
 echo  JobFlow is starting. Login: admin / 123456
 echo  Browser: http://localhost:5174
 echo  API docs: http://127.0.0.1:8000/docs
-echo  Close the 3 JobFlow windows to stop it.
+echo  Run stop-jobflow.bat to stop all JobFlow services.
 echo ============================================
 ping -n 6 127.0.0.1 >nul
 exit /b

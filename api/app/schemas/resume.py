@@ -17,6 +17,7 @@ class ResumeOut(BaseModel):
     fail_reason: str | None = None
     raw_text: str | None = None
     version: int
+    is_active: bool = False
     created_at: datetime
 
 

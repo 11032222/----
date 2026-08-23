@@ -63,3 +63,48 @@ def upsert_preference(
     db.commit()
     db.refresh(pref)
     return _serialize(pref)
+
+@router.post("/sync-from-profile", response_model=PreferenceOut)
+def sync_from_profile(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """从当前求职画像同步求职偏好：职位、城市、关键词自动派生。"""
+    import json
+
+    from app.models.profile import CandidateProfile
+
+    profile = (
+        db.query(CandidateProfile)
+        .filter(
+            CandidateProfile.user_id == current_user.id,
+            CandidateProfile.is_current.is_(True),
+        )
+        .first()
+    )
+    if profile is None:
+        raise HTTPException(status_code=404, detail="请先建立求职画像")
+
+    pref = db.query(Preference).filter(Preference.user_id == current_user.id).first()
+    if pref is None:
+        pref = Preference(user_id=current_user.id)
+        db.add(pref)
+
+    # 从画像派生偏好
+    positions = []
+    if profile.title:
+        positions = [profile.title]
+    pref.target_positions = json.dumps(positions, ensure_ascii=False)
+
+    cities = []
+    if profile.city:
+        cities = [profile.city]
+    pref.cities = json.dumps(cities, ensure_ascii=False)
+
+    # 技能词作为关键词
+    skills = [s.name for s in (profile.skills or [])]
+    pref.keywords = json.dumps(skills[:10], ensure_ascii=False)
+
+    db.commit()
+    db.refresh(pref)
+    return _serialize(pref)

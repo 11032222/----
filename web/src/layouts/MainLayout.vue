@@ -64,17 +64,18 @@
       </header>
 
       <main class="content">
-        <router-view />
+        <router-view v-slot="{ Component }">
+          <keep-alive :include="['Jobs']">
+            <component :is="Component" />
+          </keep-alive>
+        </router-view>
       </main>
     </section>
 
     <div v-if="settingsOpen" class="settings-overlay" tabindex="-1" @keydown.esc="settingsOpen = false" @click.self="settingsOpen = false">
       <div class="settings-popup" role="dialog" aria-modal="true" aria-label="设置">
         <header class="settings-popup-head">
-          <div>
-            <h2>设置</h2>
-            <p>账号、模型与系统配置</p>
-          </div>
+          <h2>设置</h2>
           <button class="popup-close" type="button" @click="settingsOpen = false" aria-label="关闭设置">
             <el-icon :size="18"><Close /></el-icon>
           </button>
@@ -334,11 +335,11 @@ async function handleLogout() {
   padding: 24px;
 }
 .settings-popup {
-  width: min(980px, calc(100vw - 24px));
-  height: min(680px, calc(100vh - 128px));
+  width: min(1120px, calc(100vw - 32px));
+  height: min(880px, calc(100vh - 48px));
   background: var(--jf-surface);
   border: 1px solid var(--jf-border);
-  border-radius: 16px;
+  border-radius: 28px;
   box-shadow: 0 24px 60px rgba(15, 23, 42, 0.22);
   display: flex;
   flex-direction: column;
@@ -355,31 +356,37 @@ async function handleLogout() {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 14px 18px;
-  border-bottom: 1px solid var(--jf-border);
+  padding: 28px 32px 12px;
+  border-bottom: 0;
   background: var(--jf-surface);
 }
-.settings-popup-head h2 { font-size: 16px; font-weight: 700; color: var(--jf-ink); }
-.settings-popup-head p { font-size: 12px; color: var(--jf-muted); margin-top: 2px; }
+.settings-popup-head h2 { font-size: 19px; font-weight: 650; color: var(--jf-ink); }
 .popup-close {
-  width: 32px;
-  height: 32px;
+  width: 40px;
+  height: 40px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--jf-border);
-  border-radius: 8px;
-  background: var(--jf-surface);
-  color: var(--jf-muted);
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--jf-ink);
   cursor: pointer;
   transition: all 0.18s ease;
 }
-.popup-close:hover { border-color: var(--jf-primary); color: var(--jf-primary-darker); background: var(--jf-primary-softer); }
+.popup-close:hover { color: var(--jf-ink); background: #f0f2f4; }
+.popup-close:focus-visible { outline: 2px solid var(--jf-primary); outline-offset: 2px; }
 
 .settings-popup-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 16px;
+  padding: 8px 32px 32px;
+}
+@media (max-width: 720px) {
+  .settings-overlay { padding: 8px; }
+  .settings-popup { width: calc(100vw - 16px); height: calc(100vh - 16px); border-radius: 20px; }
+  .settings-popup-head { padding: 18px 18px 10px; }
+  .settings-popup-body { padding: 8px 18px 20px; }
 }
 </style>

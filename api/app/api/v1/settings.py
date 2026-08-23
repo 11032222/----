@@ -32,6 +32,26 @@ class LLMConfigOut(LLMConfigIn):
     api_key_masked: str = ""
 
 
+def _validate_config(data: LLMConfigIn, existing_api_key: str = "") -> None:
+    """保存前做字段级校验，返回给前端可直接定位的字段错误。"""
+    errors = {}
+    protocol = (data.protocol or "").strip().lower()
+    if protocol not in {"openai-compatible", "anthropic", "gemini"}:
+        errors["protocol"] = "请选择支持的协议"
+    base_url = (data.base_url or "").strip()
+    if not base_url:
+        errors["base_url"] = "请填写 Base URL"
+    elif not base_url.startswith(("http://", "https://")):
+        errors["base_url"] = "必须是完整的 http(s) 地址"
+    if not (data.model or "").strip():
+        errors["model"] = "请填写模型名称"
+    local = any(marker in base_url.lower() for marker in ("localhost", "127.0.0.1", "0.0.0.0"))
+    if not (data.api_key or existing_api_key).strip() and not local:
+        errors["api_key"] = "非本机服务必须填写 API Key"
+    if errors:
+        raise HTTPException(status_code=422, detail={"message": "配置校验失败", "fields": errors})
+
+
 def _row_to_out(row: UserLLMConfig) -> LLMConfigOut:
     return LLMConfigOut(
         id=row.id,
@@ -79,6 +99,7 @@ def create_model_config(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _validate_config(data)
     count = (
         db.query(UserLLMConfig)
         .filter(UserLLMConfig.user_id == current_user.id)
@@ -88,7 +109,7 @@ def create_model_config(
         user_id=current_user.id,
         name=(data.name or "模型配置").strip(),
         provider=(data.provider or "").strip(),
-        protocol=data.protocol,
+        protocol=(data.protocol or "openai-compatible").strip().lower(),
         api_key=encrypt_secret(data.api_key.strip()),
         base_url=(data.base_url or "").strip(),
         model=(data.model or "").strip() or "qwen-plus",
@@ -110,9 +131,10 @@ def update_model_config(
     current_user: User = Depends(get_current_user),
 ):
     row = _get_owned_row(db, current_user.id, config_id)
+    _validate_config(data, decrypt_secret(row.api_key))
     row.name = (data.name or "模型配置").strip()
     row.provider = (data.provider or "").strip()
-    row.protocol = data.protocol
+    row.protocol = (data.protocol or "openai-compatible").strip().lower()
     # 未填写 api_key 时保留原值（前端只回显掩码）
     if data.api_key:
         row.api_key = encrypt_secret(data.api_key.strip())
@@ -171,29 +193,21 @@ def test_saved_model_config(
     current_user: User = Depends(get_current_user),
 ):
     """用已保存的配置直接测试连接（无需再次输入 Key）。"""
-    import time
 
     from app.agents.llm import LLMService
 
     row = _get_owned_row(db, current_user.id, config_id)
-    base_url = (row.base_url or "").strip().rstrip("/")
-    local = any(m in base_url for m in ("localhost", "127.0.0.1", "0.0.0.0"))
-    if not base_url or (not row.api_key and not local):
-        return {"ok": False, "error": "该配置缺少 API Key 或 Base URL"}
-
     tester = LLMService()
     tester.global_api_key = decrypt_secret(row.api_key)
-    tester.global_base_url = base_url
+    tester.global_base_url = (row.base_url or "").strip().rstrip("/")
     tester.global_model = row.model or "qwen-plus"
     tester.global_protocol = (row.protocol or "openai-compatible").strip().lower()
-    start = time.time()
-    result = tester.chat_text(
-        [{"role": "user", "content": "请回复：连接成功"}], temperature=0.1
-    )
-    cost_ms = int((time.time() - start) * 1000)
-    if result:
-        return {"ok": True, "latency_ms": cost_ms, "reply": result[:80]}
-    return {"ok": False, "latency_ms": cost_ms, "error": "模型连接失败，请检查配置"}
+    return tester.diagnose_config({
+        "api_key": tester.global_api_key,
+        "base_url": tester.global_base_url,
+        "model": tester.global_model,
+        "protocol": tester.global_protocol,
+    })
 
 
 @router.get("/model", response_model=LLMConfigOut)
@@ -239,9 +253,12 @@ def save_model_config(
     if row is None:
         row = UserLLMConfig(user_id=current_user.id, is_active=True)
         db.add(row)
+        _validate_config(data)
+    else:
+        _validate_config(data, decrypt_secret(row.api_key))
     row.name = (data.name or row.name or "模型配置").strip()
     row.provider = (data.provider or row.provider or "").strip()
-    row.protocol = data.protocol
+    row.protocol = (data.protocol or "openai-compatible").strip().lower()
     if data.api_key:
         row.api_key = encrypt_secret(data.api_key.strip())
     row.base_url = (data.base_url or "").strip()
@@ -258,8 +275,7 @@ def test_model_config(
     data: LLMConfigIn,
     current_user: User = Depends(get_current_user),
 ):
-    """测试模型连接（返回 {ok, latency_ms, error}）。"""
-    import time
+    """测试未保存配置，返回分阶段诊断结果。"""
 
     from app.agents.llm import LLMService
 
@@ -269,16 +285,12 @@ def test_model_config(
     tester.global_model = (data.model or "").strip() or "qwen-plus"
     tester.global_protocol = (data.protocol or "openai-compatible").strip().lower()
 
-    if not tester.global_base_url or (not tester.global_api_key and not any(m in tester.global_base_url for m in ("localhost", "127.0.0.1", "0.0.0.0"))):
-        return {"ok": False, "error": "请填写 API Key 与 Base URL"}
-    start = time.time()
-    result = tester.chat_text(
-        [{"role": "user", "content": "请回复：连接成功"}], temperature=0.1
-    )
-    cost_ms = int((time.time() - start) * 1000)
-    if result:
-        return {"ok": True, "latency_ms": cost_ms, "reply": result[:80]}
-    return {"ok": False, "latency_ms": cost_ms, "error": "模型连接失败，请检查配置"}
+    return tester.diagnose_config({
+        "api_key": tester.global_api_key,
+        "base_url": tester.global_base_url,
+        "model": tester.global_model,
+        "protocol": tester.global_protocol,
+    })
 
 
 @router.get("/status")

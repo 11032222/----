@@ -34,12 +34,6 @@
 
           <el-divider content-position="left">职位描述</el-divider>
           <pre class="desc-pre">{{ job.description || '暂无职位描述' }}</pre>
-
-          <el-divider content-position="left">岗位职责</el-divider>
-          <pre class="desc-pre">{{ job.responsibilities || '暂无' }}</pre>
-
-          <el-divider content-position="left">任职要求</el-divider>
-          <pre class="desc-pre">{{ job.requirements || '暂无' }}</pre>
         </section>
       </div>
 
@@ -131,6 +125,8 @@
           <div class="company-rows">
             <div class="company-row"><span>公司规模</span><b>{{ company.scale || '-' }}</b></div>
             <div class="company-row"><span>所在城市</span><b>{{ company.address || job.city || '-' }}</b></div>
+            <div class="company-row"><span>注册资本</span><b>{{ company.registered_capital || '未公示' }}</b></div>
+            <div class="company-row"><span>参保人数</span><b>{{ company.social_insurance_count || '未公示' }}</b></div>
             <div class="company-row" v-if="company.website">
               <span>公司官网</span>
               <a :href="company.website" target="_blank" rel="noreferrer">{{ hostOf(company.website) }}</a>
@@ -142,6 +138,24 @@
               </el-tag>
             </div>
           </div>
+          <div v-if="company.profile_status === 'ANALYZED'" class="company-risk">
+            <div class="risk-head">
+              <span class="risk-label">风险评估</span>
+              <el-tag :type="riskType(company.risk_level)" size="small" effect="dark">{{ riskText(company.risk_level) }}</el-tag>
+            </div>
+            <ul v-if="riskReasons.length" class="risk-list">
+              <li v-for="(r, i) in riskReasons" :key="'rr' + i">{{ r }}</li>
+            </ul>
+            <div class="risk-avoid">
+              <span class="risk-label">避雷建议</span>
+              <el-tag :type="company.avoid_advice ? 'danger' : 'success'" size="small" effect="dark">
+                {{ company.avoid_advice ? '建议避雷' : '暂未发现需避雷风险' }}
+              </el-tag>
+            </div>
+            <ul v-if="avoidReasons.length" class="risk-list">
+              <li v-for="(r, i) in avoidReasons" :key="'ar' + i">{{ r }}</li>
+            </ul>
+          </div>
           <p class="desc-text company-desc">{{ company.description || '暂无公司介绍，可点击「联网补充」检索公开信息。' }}</p>
         </section>
       </div>
@@ -149,7 +163,15 @@
 
     <!-- 投递确认弹窗 -->
     <el-dialog v-model="applyDialogVisible" title="确认投递" width="520px">
-      <el-alert type="warning" :closable="false" show-icon title="演示模式：投递邮件将发送至你的演示收件箱，不会打扰真实 HR。" style="margin-bottom: 12px" />
+      <el-alert
+        v-if="applyMode === 'platform'"
+        type="warning"
+        :closable="false"
+        show-icon
+        :title="platformApplyHint"
+        style="margin-bottom: 12px"
+      />
+      <el-alert v-else type="info" :closable="false" show-icon title="演示模式：投递邮件将发送至你的演示收件箱，不会打扰真实 HR。" style="margin-bottom: 12px" />
       <el-form label-width="80px">
         <el-form-item label="岗位">
           <b>{{ job.title }}</b>（{{ job.company_name }}）
@@ -158,6 +180,12 @@
           <el-select v-model="applyResumeId" placeholder="选择要投递的简历" style="width: 100%">
             <el-option v-for="r in resumes" :key="r.id" :label="r.file_name" :value="r.id" />
           </el-select>
+        </el-form-item>
+        <el-form-item v-if="supportsPlatformApply" label="投递方式">
+          <el-radio-group v-model="applyMode">
+            <el-radio-button label="platform">{{ platformLabel }}自动投递</el-radio-button>
+            <el-radio-button label="email">演示邮件</el-radio-button>
+          </el-radio-group>
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="applyNote" type="textarea" :rows="2" placeholder="选填" />
@@ -177,7 +205,7 @@ import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowLeft, DataAnalysis, Link, OfficeBuilding, Promotion, Star } from '@element-plus/icons-vue'
 import {
-  addFavorite, createApplication, getCompany, getJob, getResumes, matchJob, removeFavorite, researchCompany, submitApplication,
+  addFavorite, createApplication, getCompany, getJob, getResumes, matchJob, removeFavorite, researchCompany, submitApplication, submitPlatformApplication,
 } from '@/api'
 
 const route = useRoute()
@@ -192,9 +220,19 @@ const displayTags = computed(() => {
   const skip = new Set([job.value?.education, job.value?.experience, job.value?.job_type].filter(Boolean))
   return tags.filter((t) => t && !skip.has(t))
 })
+const riskReasons = computed(() => splitLines(company.value?.risk_reasons))
+const avoidReasons = computed(() => splitLines(company.value?.avoid_reasons))
 const applyDialogVisible = ref(false)
 const applyResumeId = ref(null)
 const applyNote = ref('')
+const applyMode = ref('email')
+const supportsPlatformApply = computed(() => ['zhipin', 'zhaopin'].includes(job.value?.source))
+const platformLabel = computed(() => ({
+  zhipin: 'BOSS 直聘', zhaopin: '智联招聘',
+}[job.value?.source] || '平台'))
+const platformApplyHint = computed(() => job.value?.source === 'zhaopin'
+  ? '智联自动投递：使用智联账号中的站内在线简历；如需选择简历、登录或验证，会暂停等待你处理。'
+  : 'BOSS 自动投递：需要已启动并登录调试 Chrome，遇到验证码时会暂停等待你处理。')
 
 async function load() {
   job.value = await getJob(route.params.id)
@@ -226,6 +264,9 @@ function hostOf(url) {
   } catch {
     return url
   }
+}
+function splitLines(text) {
+  return (text || '').split('\n').map((s) => s.trim()).filter(Boolean)
 }
 
 async function handleResearch() {
@@ -273,6 +314,7 @@ async function handleApply() {
     return
   }
   applyResumeId.value = resumes.value[0].id
+  applyMode.value = supportsPlatformApply.value ? 'platform' : 'email'
   applyDialogVisible.value = true
 }
 
@@ -288,10 +330,17 @@ async function confirmApply() {
       resume_id: applyResumeId.value,
       note: applyNote.value || '通过 JobFlow 投递',
     })
-    // 触发邮件投递（后台执行）
-    await submitApplication(app.id)
+    if (applyMode.value === 'platform') {
+      await submitPlatformApplication(app.id, job.value.source === 'zhipin'
+        ? { message: applyNote.value || undefined }
+        : {})
+    } else {
+      await submitApplication(app.id)
+    }
     applyDialogVisible.value = false
-    ElMessage.success('已创建投递并触发邮件发送，可前往「投递看板」查看')
+    ElMessage.success(applyMode.value === 'platform'
+      ? `已启动${platformLabel.value}自动投递；如需人工处理，请按提示在投递看板恢复`
+      : '已创建投递并触发邮件发送，可前往「投递看板」查看')
     await load()
   } finally {
     applying.value = false
@@ -392,4 +441,22 @@ onMounted(load)
 }
 .company-row span { color: var(--jf-muted); }
 .company-desc { margin-top: 10px; }
+.company-risk {
+  margin-top: 12px;
+  border-top: 1px solid var(--jf-border);
+  padding-top: 12px;
+}
+.risk-head, .risk-avoid {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+}
+.risk-avoid { margin-top: 10px; }
+.risk-label { font-size: 13px; color: var(--jf-muted); }
+.risk-list {
+  margin: 6px 0 0 0;
+  padding-left: 18px;
+  color: var(--jf-ink-soft);
+  font-size: 13px;
+  line-height: 1.7;
+}
+.risk-list li { margin-bottom: 3px; }
 </style>

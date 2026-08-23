@@ -289,6 +289,108 @@ def _migrate_interview_session_columns() -> None:
                 logger.info("已放宽 %s.interview_id 为可空", table_name)
 
 
+def _migrate_user_jobs() -> None:
+    """将旧版全局岗位迁移为用户可见关系（幂等）。
+
+    新导入的数据会由采集服务直接写入 user_jobs。旧数据只能依据采集任务、
+    收藏、投递和匹配记录恢复归属；完全没有归属线索的历史岗位归到最早的
+    活跃用户，避免在多用户之间继续无边界共享。
+    """
+    insp = inspect(engine)
+    if not insp.has_table("user_jobs") or not insp.has_table("jobs"):
+        return
+    from app.models.application import Application
+    from app.models.favorite import Favorite
+    from app.models.job import Job
+    from app.models.job_source import JobSource
+    from app.models.match_result import MatchResult
+    from app.models.user import User
+    from app.models.user_job import UserJob
+
+    db = SessionLocal()
+    try:
+        users = db.query(User).filter(User.is_active.is_(True)).order_by(User.id.asc()).all()
+        fallback_user_id = users[0].id if users else None
+        migrated = 0
+        for job in db.query(Job).all():
+            owner_ids: set[int] = set()
+            if job.job_source_id:
+                source = db.get(JobSource, job.job_source_id)
+                if source:
+                    owner_ids.add(source.user_id)
+            owner_ids.update(
+                row[0]
+                for row in db.query(Favorite.user_id).filter(Favorite.job_id == job.id).all()
+            )
+            owner_ids.update(
+                row[0]
+                for row in db.query(Application.user_id).filter(Application.job_id == job.id).all()
+            )
+            owner_ids.update(
+                row[0]
+                for row in db.query(MatchResult.user_id).filter(MatchResult.job_id == job.id).all()
+            )
+            if not owner_ids and fallback_user_id is not None:
+                owner_ids.add(fallback_user_id)
+            for user_id in owner_ids:
+                relation = (
+                    db.query(UserJob)
+                    .filter(UserJob.user_id == user_id, UserJob.job_id == job.id)
+                    .first()
+                )
+                if relation:
+                    continue
+                db.add(
+                    UserJob(
+                        user_id=user_id,
+                        job_id=job.id,
+                        job_source_id=job.job_source_id,
+                        is_active=bool(job.is_active),
+                        status=job.status or ("ACTIVE" if job.is_active else "CLOSED"),
+                    )
+                )
+                migrated += 1
+        if migrated:
+            db.commit()
+            logger.info("已迁移 %s 条历史用户岗位关系", migrated)
+    finally:
+        db.close()
+
+
+def _migrate_auto_apply_columns() -> None:
+    """补齐自动投递批次演进字段；兼容功能开发期间已创建的旧表。"""
+    _add_columns_if_missing(
+        "auto_apply_batches",
+        {
+            "min_score": "DECIMAL(5, 2) DEFAULT 75",
+            "exclude_hard_fail": "BOOLEAN DEFAULT 1",
+            "batch_size": "INTEGER DEFAULT 5",
+            "interval_seconds": "INTEGER DEFAULT 30",
+            "message_template": "TEXT",
+            "total_count": "INTEGER DEFAULT 0",
+            "processed_count": "INTEGER DEFAULT 0",
+            "success_count": "INTEGER DEFAULT 0",
+            "failed_count": "INTEGER DEFAULT 0",
+            "skipped_count": "INTEGER DEFAULT 0",
+            "cancelled_count": "INTEGER DEFAULT 0",
+            "current_job_id": "INTEGER",
+            "error_message": "TEXT",
+            "started_at": "DATETIME",
+            "finished_at": "DATETIME",
+        },
+    )
+    _add_columns_if_missing(
+        "auto_apply_batch_items",
+        {
+            "contact_message": "TEXT",
+            "message_source": "VARCHAR(16)",
+            "message_model": "VARCHAR(128)",
+            "message_edited": "BOOLEAN DEFAULT 0",
+            "message_generation_error": "TEXT",
+        },
+    )
+
+
 def ensure_schema() -> None:
     """给已有库补齐新增列（create_all 不会 ALTER）。"""
     _ensure_job_sources_columns()
@@ -301,7 +403,21 @@ def ensure_schema() -> None:
     _add_columns_if_missing(
         "match_results",
         {
-            "hard_fail": "BOOLEAN DEFAULT 0",
-            "hard_fail_reasons": "TEXT",
+           "hard_fail": "BOOLEAN DEFAULT 0",
+           "hard_fail_reasons": "TEXT",
+           "calculation_hash": "VARCHAR(64)",
+       },
+    )
+    _add_columns_if_missing("jobs", {"job_source_id": "INTEGER"})
+    _migrate_user_jobs()
+    _add_columns_if_missing("resumes", {"is_active": "BOOLEAN DEFAULT 0"})
+    _migrate_auto_apply_columns()
+    _add_columns_if_missing(
+        "companies",
+        {
+            "registered_capital": "VARCHAR(64)",
+            "social_insurance_count": "VARCHAR(64)",
+            "avoid_advice": "BOOLEAN",
+            "avoid_reasons": "TEXT",
         },
     )

@@ -6,9 +6,11 @@ from app.models.preference import Preference
 from app.models.company import Company
 from app.models.job import Job
 from app.models.job_source import JobSource
+from app.models.user_job import UserJob
 from app.models.match_result import MatchResult
 from app.models.favorite import Favorite
 from app.models.application import Application, ApplicationEvent
+from app.models.auto_apply import AutoApplyBatch, AutoApplyBatchItem
 from app.models.interview import (
     Interview,
     InterviewEvent,
@@ -29,10 +31,13 @@ __all__ = [
     "Company",
     "Job",
     "JobSource",
+    "UserJob",
     "MatchResult",
     "Favorite",
     "Application",
     "ApplicationEvent",
+    "AutoApplyBatch",
+    "AutoApplyBatchItem",
     "Interview",
     "InterviewSession",
     "InterviewQuestion",

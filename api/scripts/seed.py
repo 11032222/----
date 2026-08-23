@@ -31,6 +31,7 @@ from app.models.preference import Preference  # noqa: E402
 from app.models.profile import CandidateProfile, ProfileExperience, ProfileSkill  # noqa: E402
 from app.models.resume import Resume  # noqa: E402
 from app.models.user import User  # noqa: E402
+from app.models.user_job import UserJob  # noqa: E402
 from app.services.recommendation_service import compute_match  # noqa: E402
 
 DEMO_PASSWORD = "123456"
@@ -361,6 +362,21 @@ def create_jobs(db, companies: dict[str, Company]) -> list[Job]:
     return jobs
 
 
+def create_user_jobs(db, user: User, jobs: list[Job]) -> None:
+    """为演示用户建立岗位可见关系（岗位正文仍由全局 Job 主表复用）。"""
+    for job in jobs:
+        db.add(
+            UserJob(
+                user_id=user.id,
+                job_id=job.id,
+                job_source_id=job.job_source_id,
+                is_active=bool(job.is_active),
+                status=job.status or "ACTIVE",
+            )
+        )
+    db.commit()
+
+
 def create_resume(db, user: User) -> Resume:
     resume = (
         db.query(Resume)
@@ -547,7 +563,7 @@ def seed_all() -> None:
         for model in (
             InterviewQuestion, InterviewReview, InterviewEvent, Interview,
             ApplicationEvent, Application, MatchResult, Favorite,
-            JobSource, AgentLog, AgentTask, Job, Preference,
+            UserJob, JobSource, AgentLog, AgentTask, Job, Preference,
             ProfileExperience, ProfileSkill, CandidateProfile, Resume,
         ):
             db.query(model).delete()
@@ -561,6 +577,7 @@ def seed_all() -> None:
 
         jobs = create_jobs(db, companies)
         print(f"[3/8] 岗位: {len(jobs)} 条")
+        create_user_jobs(db, user, jobs)
 
         resume = create_resume(db, user)
         print(f"[4/8] 简历: {resume.file_name}")

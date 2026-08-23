@@ -11,7 +11,7 @@ from urllib.parse import quote
 import httpx
 
 from app.collectors.base import PlatformAdapter
-from app.services.job_text import format_job_text, parse_job_status, split_job_description
+from app.services.job_text import format_job_text, parse_job_status
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +68,37 @@ def parse_salary(text: str | None) -> tuple[int | None, int | None]:
     return int(nums[0] * unit), None
 
 
+def _clean_label_value(value: str | None) -> str | None:
+    text = (value or "").strip()
+    text = re.sub(r"^[\s:：]+", "", text)
+    return text or None
+
+
+def _extract_biz_field(text: str, *labels: str) -> str | None:
+    if not text:
+        return None
+    for label in labels:
+        pattern = rf"{re.escape(label)}\s*[:：]?\s*(?:\r?\n\s*)?([^\r\n]+)"
+        match = re.search(pattern, text)
+        if match:
+            value = _clean_label_value(match.group(1))
+            if value:
+                return value
+    return None
+
+
+def parse_company_biz(text: str) -> dict:
+    """从智联「工商信息」文本中解析公司基础字段。"""
+    return {
+        "registered_capital": _extract_biz_field(text, "注册资本", "注册资金"),
+        "social_insurance_count": _extract_biz_field(text, "参保人数"),
+        "address": _extract_biz_field(text, "注册地址", "住所", "公司地址", "企业地址"),
+        "company_type": _extract_biz_field(text, "公司类型", "企业类型"),
+        "industry": _extract_biz_field(text, "所属行业", "行业"),
+        "website": _extract_biz_field(text, "公司官网", "官网", "网址"),
+    }
+
+
 def _normalize_job(raw: dict, city_code: int) -> dict | None:
     """将智联 positionList 元素标准化为 Job dict。"""
     name = raw.get("name")
@@ -86,13 +117,7 @@ def _normalize_job(raw: dict, city_code: int) -> dict | None:
         return None
     city = raw.get("workCity") or CODE_TO_CITY.get(city_code) or ""
     description = format_job_text(raw.get("jobDescription") or raw.get("description") or "")
-    duties = format_job_text(raw.get("duties")) or None
-    reqs = format_job_text(raw.get("requirements_text")) or None
-    if description and not (duties and reqs):
-        split_d, split_r = split_job_description(description)
-        duties = duties or split_d
-        reqs = reqs or split_r
-    status = parse_job_status(raw.get("status_text"), description, duties, reqs)
+    status = parse_job_status(raw.get("status_text"), description)
     company_info = raw.get("company_info") if isinstance(raw.get("company_info"), dict) else {}
 
     return PlatformAdapter._build_job(
@@ -109,8 +134,8 @@ def _normalize_job(raw: dict, city_code: int) -> dict | None:
         industry=raw.get("industryName") or None,
         tags=tags,
         description=description or None,
-        responsibilities=duties,
-        requirements=reqs,
+        responsibilities=None,
+        requirements=None,
         publish_time=_parse_time(raw.get("publishTime") or raw.get("firstPublishTime")),
         source="zhaopin",
         source_url=raw.get("positionURL") or raw.get("positionUrl") or "",
@@ -262,6 +287,13 @@ async def _fill_one_zhaopin_detail(cdp, sid, item: dict) -> None:
     if data.get("closed"):
         item["status_text"] = "停止招聘"
     info = data.get("company_info") or {}
+    biz = data.get("biz") or ""
+    parsed_biz = parse_company_biz(biz)
+    for key, value in parsed_biz.items():
+        if value and not info.get(key):
+            info[key] = value
+    if biz:
+        info["biz_raw"] = biz
     if data.get("location") and not item.get("cityDistrict"):
         item["cityDistrict"] = data["location"]
     item["company_info"] = info
@@ -269,8 +301,8 @@ async def _fill_one_zhaopin_detail(cdp, sid, item: dict) -> None:
         item["industryName"] = info["industry"]
 
 
-async def _fill_zhaopin_details(cdp, sid, jobs: list[dict], detail_max: int = 8) -> None:
-    todo = [j for j in jobs if j.get("positionURL")][: max(1, min(detail_max, 8))]
+async def _fill_zhaopin_details(cdp, sid, jobs: list[dict], detail_max: int = 60) -> None:
+    todo = [j for j in jobs if j.get("positionURL")][: max(1, detail_max)]
     logger.info("智联并行抓取详情 %s/%s", len(todo), len(jobs))
     sem = asyncio.Semaphore(4)
 
@@ -328,7 +360,7 @@ async def _crawl_zhaopin_cdp(keyword: str, city_code: int, pages: int) -> list[d
             if p < pages:
                 await asyncio.sleep(0.4)
         if jobs:
-            await _fill_zhaopin_details(cdp, sid, jobs, detail_max=8)
+            await _fill_zhaopin_details(cdp, sid, jobs, detail_max=60)
     finally:
         await cdp.close_page(tid)
     return jobs
@@ -408,3 +440,53 @@ class ZhaopinAdapter(PlatformAdapter):
         if not company_name:
             return None
         return {"name": company_name, "source": "zhaopin"}
+
+
+def zhaopin_ready() -> dict:
+    """检查调试 Chrome 是否在线（智联复用同一个调试浏览器）。"""
+    from app.collectors.zhipin_cdp import get_debug_port
+
+    port = get_debug_port()
+    return {
+        "id": "zhaopin",
+        "name": "智联招聘",
+        "ready": port is not None,
+        "cdp_port": port,
+        "hint": None
+        if port
+        else "请先点击「启动调试 Chrome」，在弹出窗口中同时登录 BOSS 直聘和智联招聘",
+    }
+
+
+def navigate_zhaopin_login() -> dict:
+    """在已运行的调试 Chrome 中打开智联招聘登录页。"""
+    import asyncio
+    from app.collectors.zhipin_cdp import CDP, get_debug_port
+
+    port = get_debug_port()
+    if port is None:
+        raise RuntimeError(
+            "未检测到调试 Chrome。请先点击「启动调试 Chrome」并登录 BOSS 直聘，"
+            "然后再点击此按钮在同一个浏览器中登录智联招聘。"
+        )
+
+    async def _nav():
+        cdp = await CDP.connect(port)
+        tid, sid = await cdp.create_page()
+        try:
+            await cdp.send("Page.navigate", {"url": "https://passport.zhaopin.com/login"}, sid)
+        finally:
+            await cdp.close_target(tid)
+            try:
+                await cdp.ws.close()
+            except Exception:
+                pass
+
+    try:
+        asyncio.get_running_loop()
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(lambda: asyncio.run(_nav())).result()
+    except RuntimeError:
+        asyncio.run(_nav())
+    return {"message": "已在调试 Chrome 中打开智联招聘登录页，请登录后再采集。"}

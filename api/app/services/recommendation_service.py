@@ -1,5 +1,6 @@
 """推荐匹配服务（规则引擎 fallback，后续可接 LLM）。"""
 import json
+import hashlib
 import logging
 import re
 
@@ -12,6 +13,8 @@ from app.models.profile import CandidateProfile, ProfileSkill
 from app.services.job_text import education_rank, experience_years_required
 
 logger = logging.getLogger(__name__)
+
+MATCH_ALGORITHM_VERSION = "rules-llm-v2"
 
 EDUCATION_ORDER = {"博士": 5, "硕士": 4, "研究生": 4, "本科": 3, "大专": 2, "专科": 2, "中专": 1, "高中": 1, "不限": 0}
 
@@ -50,7 +53,7 @@ def _skill_score(profile: CandidateProfile, job: Job) -> float:
         return round(hit / len(job_tags) * 100, 2)
 
     # 无 tags 时，从 requirements 中检查候选人技能是否出现
-    req = (job.requirements or "").lower()
+    req = (job.requirements or job.description or "").lower()
     hit = sum(1 for sk in profile_skills if sk and sk in req)
     return round(min(hit / len(profile_skills) * 100, 100), 2)
 
@@ -89,7 +92,7 @@ def _education_score(profile: CandidateProfile, job: Job) -> tuple[float, str | 
 
 
 def _preference_score(
-    profile: CandidateProfile, job: Job, pref: Preference | None
+    profile: CandidateProfile, job: Job, pref: Preference | None, db: Session | None = None
 ) -> float:
     if pref is None:
         return 60.0
@@ -97,6 +100,9 @@ def _preference_score(
     cities = [c.strip() for c in json.loads(pref.cities or "[]")]
     positions = [p.strip() for p in json.loads(pref.target_positions or "[]")]
     keywords = [k.strip() for k in json.loads(pref.keywords or "[]")]
+    job_types = [t.strip() for t in json.loads(pref.job_types or "[]")]
+    industries = [i.strip() for i in json.loads(pref.industries or "[]")]
+    company_types = [ct.strip() for ct in json.loads(pref.company_types or "[]")]
 
     if cities and job.city and any(c in job.city for c in cities):
         score += 15
@@ -108,6 +114,18 @@ def _preference_score(
         score -= 10
     if pref.salary_max and job.salary_min and job.salary_min > pref.salary_max:
         score -= 10
+    if job_types and job.job_type and job.job_type in job_types:
+        score += 10
+    elif job_types and job.job_type and job.job_type not in job_types:
+        score -= 8
+    if industries and job.industry and any(i in job.industry for i in industries):
+        score += 8
+    if company_types and db and job.company_id:
+        from app.models.company import Company
+        company = db.query(Company).filter(Company.id == job.company_id).first()
+        if company and company.company_type and any(ct in company.company_type for ct in company_types):
+            score += 8
+
     return round(max(0.0, min(score, 100.0)), 2)
 
 
@@ -153,18 +171,97 @@ def _build_reason(
     return "；".join(reasons) if reasons else "综合评估后给出该推荐"
 
 
+def _calculation_hash(
+    profile: CandidateProfile,
+    job: Job,
+    pref: Preference | None,
+    company_type: str | None,
+    model_name: str,
+) -> str:
+    """对所有影响匹配结果的输入生成稳定指纹，用于避免无变化重复计算。"""
+    payload = {
+        "version": MATCH_ALGORITHM_VERSION,
+        "model": model_name,
+        "profile": {
+            "name": profile.name,
+            "title": profile.title,
+            "city": profile.city,
+            "education": profile.education_level,
+            "school": profile.school,
+            "major": profile.major,
+            "years": profile.years_of_experience,
+            "summary": profile.summary,
+            "skills": sorted(skill.name for skill in (profile.skills or []) if skill.name),
+        },
+        "preference": {
+            field: getattr(pref, field, None) if pref else None
+            for field in (
+                "cities", "target_positions", "keywords", "salary_min", "salary_max",
+                "job_types", "industries", "company_types",
+            )
+        },
+        "job": {
+            field: getattr(job, field, None)
+            for field in (
+                "title", "company_id", "city", "salary_min", "salary_max", "salary_text",
+                "education", "experience", "job_type", "industry", "tags", "requirements",
+                "description",
+            )
+        },
+        "company_type": company_type,
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def active_model(user_id: int) -> str | None:
+    from app.agents.llm import llm_service
+
+    return llm_service.active_model(user_id)
+
+
 def compute_match(
     db: Session,
     user_id: int,
     profile: CandidateProfile,
     job: Job,
     pref: Preference | None = None,
+    skip_llm: bool = False,
+    force: bool = False,
+    model_name: str | None = None,
 ) -> MatchResult:
-    """匹配分析：规则引擎评分 + LLM 可解释增强。"""
+    """匹配分析：规则引擎评分 + 可选 LLM 增强，并按输入指纹复用缓存。"""
+    from app.models.company import Company
+
+    company = db.get(Company, job.company_id) if job.company_id else None
+    if skip_llm:
+        effective_model = "rule"
+    else:
+        effective_model = model_name if model_name is not None else (active_model(user_id) or "rule")
+    calculation_hash = _calculation_hash(
+        profile, job, pref, company.company_type if company else None, effective_model
+    )
+    result = (
+        db.query(MatchResult)
+        .filter(
+            MatchResult.user_id == user_id,
+            MatchResult.profile_id == profile.id,
+            MatchResult.job_id == job.id,
+        )
+        .first()
+    )
+    if (
+        result is not None
+        and not force
+        and result.status == "SUCCESS"
+        and result.calculation_hash == calculation_hash
+    ):
+        return result
+
     skill = _skill_score(profile, job)
     exp, exp_fail = _experience_score(profile, job)
     edu, edu_fail = _education_score(profile, job)
-    pref_score = _preference_score(profile, job, pref)
+    pref_score = _preference_score(profile, job, pref, db=db)
     hard_reasons = [r for r in (edu_fail, exp_fail) if r]
     total = round(skill * 0.4 + exp * 0.25 + edu * 0.2 + pref_score * 0.15, 2)
     if hard_reasons:
@@ -173,11 +270,6 @@ def compute_match(
     else:
         level = _recommend_level(total)
 
-    result = (
-        db.query(MatchResult)
-        .filter(MatchResult.profile_id == profile.id, MatchResult.job_id == job.id)
-        .first()
-    )
     if result is None:
         result = MatchResult(user_id=user_id, profile_id=profile.id, job_id=job.id)
         db.add(result)
@@ -193,8 +285,14 @@ def compute_match(
     result.recommend_reason = _build_reason(skill, exp, edu, pref_score, level, hard_reasons)
     result.status = "SUCCESS"
     result.model_used = "rule"
+    result.calculation_hash = calculation_hash
 
-    # LLM 增强：生成可解释推荐理由与优劣势
+    # LLM 增强：生成可解释推荐理由与优劣势（可跳过，用于批量自动匹配）
+    if skip_llm:
+        db.commit()
+        db.refresh(result)
+        return result
+
     from app.agents.matching_agent import matching_agent
 
     profile_data = {
@@ -216,7 +314,7 @@ def compute_match(
         "education": job.education,
         "experience": job.experience,
         "tags": job.tags,
-        "requirements": job.requirements,
+        "requirements": job.requirements or job.description,
         "description": job.description,
     }
     enhanced = matching_agent.enhance(profile_data, job_data, user_id=user_id)

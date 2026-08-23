@@ -101,6 +101,7 @@ def update_profile(
         raise HTTPException(status_code=404, detail="画像不存在")
     for field, value in data.model_dump(exclude_unset=True).items():
         setattr(profile, field, value)
+    profile.status = "CONFIRMED"
     db.commit()
     db.refresh(profile)
     return _to_out(profile, db)
@@ -158,6 +159,9 @@ def update_experience(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    profile = db.get(CandidateProfile, profile_id)
+    if profile is None or profile.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="画像不存在")
     exp = db.get(ProfileExperience, exp_id)
     if exp is None or exp.profile_id != profile_id:
         raise HTTPException(status_code=404, detail="经历不存在")
@@ -174,6 +178,9 @@ def delete_experience(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    profile = db.get(CandidateProfile, profile_id)
+    if profile is None or profile.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="画像不存在")
     exp = db.get(ProfileExperience, exp_id)
     if exp is None or exp.profile_id != profile_id:
         raise HTTPException(status_code=404, detail="经历不存在")
@@ -204,6 +211,9 @@ def delete_skill(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    profile = db.get(CandidateProfile, profile_id)
+    if profile is None or profile.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="画像不存在")
     skill = db.get(ProfileSkill, skill_id)
     if skill is None or skill.profile_id != profile_id:
         raise HTTPException(status_code=404, detail="技能不存在")
@@ -215,10 +225,11 @@ def delete_skill(
 @router.post("/{profile_id}/suggestions")
 def suggest_profile(
     profile_id: int,
+    job_id: int | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """基于当前画像生成简历修改建议（LLM，未配置模型时返回提示）。"""
+    """基于当前画像生成简历修改建议。传 job_id 时做 JD Gap Analysis，否则做通用建议。"""
     from app.agents.resume_agent import resume_agent
 
     profile = db.get(CandidateProfile, profile_id)
@@ -239,11 +250,49 @@ def suggest_profile(
             for e in _load_experiences(db, profile.id)
         ],
     }
+
+    # 传了 job_id 时做 JD Gap Analysis
+    if job_id is not None:
+        from app.models.job import Job
+
+        from app.models.user_job import UserJob
+
+        job = (
+            db.query(Job)
+            .join(UserJob, UserJob.job_id == Job.id)
+            .filter(
+                Job.id == job_id,
+                UserJob.user_id == current_user.id,
+                UserJob.is_active.is_(True),
+            )
+            .first()
+        )
+        if job is None:
+            raise HTTPException(status_code=404, detail="岗位不存在")
+        job_data = {
+            "title": job.title,
+            "company": job.company_id,
+            "city": job.city,
+            "salary": job.salary_text,
+            "education": job.education,
+            "experience": job.experience,
+            "tags": job.tags,
+            "description": job.description,
+        }
+        gap = resume_agent.gap_analysis(profile_data, job_data, user_id=current_user.id)
+        if gap is None:
+            return {
+                "available": False,
+                "message": "尚未配置模型服务，请在「设置 → 模型服务」中配置 API Key 后重试",
+            }
+        return {"available": True, "mode": "gap_analysis", "suggestions": gap}
+
+    # 通用简历修改建议
     suggestions = resume_agent.suggest_improvements(profile_data, user_id=current_user.id)
     if suggestions is None:
         return {
             "available": False,
             "message": "尚未配置模型服务，请在「设置 → 模型服务」中配置 API Key 后重试",
         }
-    return {"available": True, "suggestions": suggestions}
+    return {"available": True, "mode": "general", "suggestions": suggestions}
 

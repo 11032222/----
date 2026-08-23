@@ -24,7 +24,15 @@
       </button>
     </section>
 
-    <section v-for="group in groups" :key="group.key" class="status-group">
+    <section
+      v-for="group in groups"
+      :key="group.key"
+      class="status-group"
+      :class="{ 'drop-active': dropTarget === group.key }"
+      @dragover.prevent="dropTarget = group.key"
+      @dragleave="clearDropTarget(group.key)"
+      @drop.prevent="dropTo(group.key)"
+    >
       <header class="group-head">
         <span class="status-dot" :style="{ background: dotColor(group.key) }"></span>
         <span class="group-title">{{ group.label }}</span>
@@ -37,6 +45,9 @@
           :key="a.id"
           class="app-card"
           type="button"
+          draggable="true"
+          @dragstart="startDrag(a)"
+          @dragend="endDrag"
           @click="openDetail(a)"
         >
           <div class="card-main">
@@ -44,7 +55,7 @@
             <div class="card-company">{{ a.company_name }}</div>
           </div>
           <div class="card-side">
-            <span class="meta-chip">{{ channelText(a.channel) }}</span>
+            <span class="meta-chip">{{ channelText(a.channel, a.platform) }}</span>
             <span class="meta-time">{{ timeText(a.sent_at || a.created_at) }}</span>
             <el-tag :type="statusTag(a.status)" size="small" effect="plain">
               {{ statusText(a.status) }}
@@ -67,7 +78,7 @@
             <el-tag :type="statusTag(detail.status)">{{ statusText(detail.status) }}</el-tag>
           </el-descriptions-item>
           <el-descriptions-item label="投递渠道">
-            {{ channelText(detail.channel) }}
+            {{ channelText(detail.channel, detail.platform) }}
           </el-descriptions-item>
           <el-descriptions-item label="收件邮箱">{{ detail.email_to || '-' }}</el-descriptions-item>
           <el-descriptions-item label="邮件 Message-ID">
@@ -75,6 +86,16 @@
           </el-descriptions-item>
           <el-descriptions-item label="投递备注">{{ detail.note || '-' }}</el-descriptions-item>
         </el-descriptions>
+
+        <div v-if="detail.channel === 'PLATFORM' && detail.status === 'SUBMITTING'" class="human-resume">
+          <el-alert
+            type="warning"
+            :closable="false"
+            show-icon
+            :title="`${platformText(detail.platform)}自动投递正在等待处理。完成登录、验证或站内简历选择后点击继续。`"
+          />
+          <el-button type="warning" :loading="resuming" @click="resumePlatform">继续自动投递</el-button>
+        </div>
 
         <el-divider content-position="left">状态流转</el-divider>
         <div class="transition-btns">
@@ -115,12 +136,15 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { getApplications, getApplication, updateApplicationStatus } from '@/api'
+import { getApplications, getApplication, updateApplicationStatus, submitPlatformApplication } from '@/api'
 
 const apps = ref([])
 const drawerVisible = ref(false)
 const detail = ref(null)
 const statusFilter = ref('')
+const dragging = ref(null)
+const dropTarget = ref('')
+const resuming = ref(false)
 
 const statusMap = {
   PENDING: '待投递', SUBMITTING: '投递中', SUBMITTED: '已投递', FAILED: '投递失败',
@@ -149,7 +173,6 @@ const groups = computed(() => {
       label: statusMap[key],
       items: apps.value.filter((a) => a.status === key),
     }))
-    .filter((g) => (statusFilter.value ? true : g.items.length > 0))
 })
 
 const allowedTransitions = computed(() => TRANSITIONS[detail.value?.status] || [])
@@ -173,8 +196,12 @@ function dotColor(s) {
     REJECTED: '#f56c6c', CLOSED: '#909399',
   }[s] || '#909399'
 }
-function channelText(c) {
-  return c === 'EMAIL' ? '邮箱投递' : c || '-'
+function platformText(platform) {
+  return { zhipin: 'BOSS 直聘', zhaopin: '智联招聘' }[platform] || '平台'
+}
+function channelText(c, platform) {
+  if (c === 'PLATFORM') return `${platformText(platform)}自动投递`
+  return { EMAIL: '邮箱投递', MOCK: '模拟投递' }[c] || c || '-'
 }
 function timeText(t) {
   return t ? String(t).slice(0, 16).replace('T', ' ') : '-'
@@ -200,6 +227,53 @@ async function handleTransition(target) {
   ElMessage.success(`已更新为「${statusText(target)}」`)
   drawerVisible.value = false
   await load()
+}
+
+async function resumePlatform() {
+  if (!detail.value) return
+  resuming.value = true
+  try {
+    await submitPlatformApplication(detail.value.id, { resume: true })
+    ElMessage.success('已重新启动自动投递，请稍候查看状态')
+    detail.value = await getApplication(detail.value.id)
+  } catch (err) {
+    ElMessage.error(err?.response?.data?.detail || err.message || '恢复失败')
+  } finally {
+    resuming.value = false
+  }
+}
+
+function startDrag(row) {
+  dragging.value = row
+}
+
+function endDrag() {
+  dragging.value = null
+  dropTarget.value = ''
+}
+
+function clearDropTarget(key) {
+  if (dropTarget.value === key) dropTarget.value = ''
+}
+
+async function dropTo(target) {
+  const row = dragging.value
+  endDrag()
+  if (!row || row.status === target) return
+  if (!(TRANSITIONS[row.status] || []).includes(target)) {
+    ElMessage.warning(`不能从「${statusText(row.status)}」直接拖到「${statusText(target)}」`)
+    return
+  }
+  try {
+    await updateApplicationStatus(row.id, {
+      status: target,
+      comment: `拖拽更新为${statusText(target)}`,
+    })
+    ElMessage.success(`已更新为「${statusText(target)}」`)
+    await load()
+  } catch (err) {
+    ElMessage.error(err?.response?.data?.detail || err.message || '状态更新失败')
+  }
 }
 
 onMounted(load)
@@ -238,6 +312,13 @@ onMounted(load)
   border: 1px solid var(--jf-border);
   border-radius: var(--jf-radius);
   overflow: hidden;
+  min-width: 270px;
+  flex: 1 1 270px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.status-group.drop-active {
+  border-color: var(--jf-primary);
+  box-shadow: 0 0 0 2px var(--jf-primary-softer, #eef4ff);
 }
 .group-head {
   display: flex; align-items: center; gap: 9px;
@@ -250,7 +331,7 @@ onMounted(load)
   font-size: 12px; color: var(--jf-muted);
   background: var(--jf-surface); border-radius: 999px; padding: 1px 9px;
 }
-.card-list { padding: 10px 16px; display: flex; flex-direction: column; }
+.card-list { padding: 10px 16px; display: flex; flex-direction: column; gap: 2px; min-height: 58px; }
 .app-card {
   display: flex; align-items: center; justify-content: space-between; gap: 16px;
   width: 100%; text-align: left;
@@ -264,6 +345,8 @@ onMounted(load)
 }
 .app-card:last-child { border-bottom: none; }
 .app-card:hover { background: var(--jf-bg, #f7f8fa); }
+.app-card[draggable="true"] { cursor: grab; }
+.app-card[draggable="true"]:active { cursor: grabbing; }
 .card-main { min-width: 0; }
 .card-title { font-weight: 600; font-size: 14px; color: var(--jf-ink); }
 .card-company { color: var(--jf-muted); font-size: 12px; margin-top: 3px; }
@@ -280,4 +363,11 @@ onMounted(load)
 .event-item { font-size: 13px; }
 .event-tag { margin-left: 8px; }
 .event-comment { font-size: 12px; color: var(--jf-muted); margin-top: 4px; }
+.human-resume { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
+
+@media (min-width: 1100px) {
+  .apps-page { flex-direction: row; flex-wrap: wrap; align-items: flex-start; }
+  .apps-page > .filter-bar { flex: 0 0 100%; }
+  .status-group { max-width: calc(33.333% - 11px); }
+}
 </style>

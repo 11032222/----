@@ -154,7 +154,7 @@ onMounted(async () => {
     applications.value = appRes
   } catch { /* 忽略 */ }
   try {
-    recommendations.value = (await getRecommendations({ limit: 5 })).items
+    recommendations.value = (await getRecommendations({ limit: 5, calculate: false })).items
   } catch { /* 忽略 */ }
   try {
     profile.value = await getCurrentProfile()

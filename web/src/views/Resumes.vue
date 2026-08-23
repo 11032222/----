@@ -1,99 +1,80 @@
 ﻿<template>
-  <div>
-    <el-alert
-      v-if="!profile"
-      type="warning"
-      :closable="false"
-      show-icon
-      title="尚未建立求职画像。可以上传简历，或手动填写画像信息。"
-      style="margin-bottom: 16px"
-    />
-
-    <div class="resume-grid">
-      <!-- 左列 -->
-      <div class="left-col">
-        <section class="panel">
-          <header class="panel-header">
-            <span class="panel-title"><el-icon><Document /></el-icon>简历文件</span>
-            <el-button type="primary" size="small" :icon="Upload" :loading="uploading" @click="fileInput?.click()">上传简历</el-button>
-            <input ref="fileInput" type="file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg" hidden @change="handleUpload" />
-          </header>
-          <el-empty v-if="!resumes.length" description="暂无简历文件" :image-size="70" />
-          <div v-for="r in resumes" :key="r.id" class="resume-item">
-            <span class="file-icon"><el-icon :size="20"><Document /></el-icon></span>
-            <div class="resume-info">
+  <div class="resumes-page">
+    <!-- 简历文件区 -->
+    <section class="panel">
+      <header class="panel-header">
+        <span class="panel-title"><el-icon><Document /></el-icon>简历文件</span>
+        <el-button type="primary" size="small" :icon="Upload" :loading="uploading" @click="fileInput?.click()">上传简历</el-button>
+        <input ref="fileInput" type="file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg" hidden @change="handleUpload" />
+      </header>
+      <el-empty v-if="!resumes.length" description="暂无简历文件，上传后将自动解析生成求职画像" :image-size="60" />
+      <div v-else class="resume-cards">
+        <div v-for="r in resumes" :key="r.id" class="resume-card" :class="{ active: r.is_active }">
+          <div class="resume-card-head">
+            <span class="file-icon"><el-icon :size="22"><Document /></el-icon></span>
+            <div class="resume-card-info">
               <div class="resume-name" :title="r.file_name">{{ r.file_name }}</div>
               <div class="resume-meta">
                 <el-tag size="small" :type="parseTag(r.parse_status)" effect="plain">{{ parseText(r.parse_status) }}</el-tag>
                 <span>{{ (r.file_size / 1024).toFixed(0) }} KB</span>
               </div>
-              <div v-if="r.parse_status === 'FAILED' && r.fail_reason" class="resume-fail" :title="r.fail_reason">
-                {{ r.fail_reason }}
-              </div>
             </div>
-            <el-button v-if="r.parse_status !== 'SUCCESS' && r.parse_status !== 'PARSING'" link type="primary" size="small" @click="handleParse(r)">解析</el-button>
-            <el-button link type="danger" size="small" @click="handleDelete(r)">删除</el-button>
           </div>
-        </section>
-
-        <section class="panel">
-          <header class="panel-header">
-            <span class="panel-title"><el-icon><Aim /></el-icon>求职偏好</span>
-            <el-button type="primary" size="small" :loading="savingPref" @click="handleSavePref">保存</el-button>
-          </header>
-          <el-form label-width="80px" label-position="top" size="default">
-            <el-form-item label="目标职位">
-              <el-select v-model="pref.target_positions" multiple filterable allow-create default-first-option style="width: 100%" placeholder="如 Java后端开发" />
-            </el-form-item>
-            <el-form-item label="期望城市">
-              <el-select v-model="pref.cities" multiple filterable allow-create default-first-option style="width: 100%" placeholder="如 上海" />
-            </el-form-item>
-            <el-form-item label="薪资范围">
-              <div class="salary-range">
-                <el-input-number v-model="pref.salary_min" :min="0" :step="1000" controls-position="right" style="flex: 1" />
-                <span class="range-sep">~</span>
-                <el-input-number v-model="pref.salary_max" :min="0" :step="1000" controls-position="right" style="flex: 1" />
-              </div>
-            </el-form-item>
-            <el-form-item label="岗位类型">
-              <el-checkbox-group v-model="pref.job_types">
-                <el-checkbox value="全职">全职</el-checkbox>
-                <el-checkbox value="实习">实习</el-checkbox>
-                <el-checkbox value="校招">校招</el-checkbox>
-              </el-checkbox-group>
-            </el-form-item>
-            <el-form-item label="关键词">
-              <el-select v-model="pref.keywords" multiple filterable allow-create default-first-option style="width: 100%" placeholder="如 Java" />
-            </el-form-item>
-          </el-form>
-        </section>
+          <div v-if="r.parse_status === 'FAILED' && r.fail_reason" class="resume-fail" :title="r.fail_reason">
+            {{ r.fail_reason }}
+          </div>
+          <div class="resume-card-actions">
+            <el-tag v-if="r.is_active" size="small" type="success" effect="dark" round>当前简历</el-tag>
+           <el-button v-else-if="r.parse_status === 'SUCCESS'" size="small" plain :icon="Check" @click="handleActivate(r)">设为当前</el-button>
+            <el-button v-if="r.parse_status !== 'SUCCESS' && r.parse_status !== 'PARSING'" link type="primary" size="small" @click="handleParse(r)">重新解析</el-button>
+            <el-button link type="danger" size="small" class="resume-delete" :disabled="r.parse_status === 'PARSING'" @click="handleDelete(r)">删除</el-button>
+          </div>
+          <div v-if="r.parse_status === 'PARSING'" class="parse-overlay">
+            <div class="parse-spinner"></div>
+            <span class="parse-text">解析中…</span>
+          </div>
+        </div>
       </div>
+    </section>
 
-      <!-- 右列：画像 -->
-      <div class="right-col">
-        <section v-if="profile" class="panel">
-          <header class="panel-header">
-            <span class="panel-title"><el-icon><User /></el-icon>求职画像 <el-tag size="small" effect="plain" type="success">当前生效</el-tag></span>
-            <el-button type="primary" size="small" :loading="savingProfile" @click="handleSaveProfile">保存画像</el-button>
-          </header>
+    <!-- 主网格：画像 | 偏好 -->
+    <div class="main-grid">
+      <!-- 求职画像 -->
+      <section class="panel">
+        <header class="panel-header">
+          <span class="panel-title">
+            <el-icon><User /></el-icon>求职画像
+            <el-tag v-if="profile" size="small" effect="plain" :type="profile.status === 'CONFIRMED' ? 'success' : 'info'">
+              {{ profile.status === 'CONFIRMED' ? '已确认' : '草稿' }}
+            </el-tag>
+          </span>
+          <el-tooltip
+            v-if="profile"
+            content="确认后此画像将用于岗位匹配和智能推荐。画像随时可修改，修改后再次确认即可更新。"
+            placement="top"
+          >
+            <el-button type="primary" size="small" :loading="savingProfile" @click="handleSaveProfile">确认画像</el-button>
+          </el-tooltip>
+        </header>
 
+        <template v-if="profile">
           <el-form label-position="top" class="profile-form">
             <div class="form-grid">
               <el-form-item label="姓名"><el-input v-model="profileForm.name" /></el-form-item>
-              <el-form-item label="求职意向"><el-input v-model="profileForm.title" /></el-form-item>
+              <el-form-item label="求职意向"><el-input v-model="profileForm.title" placeholder="如 Java后端开发" /></el-form-item>
               <el-form-item label="所在城市"><el-input v-model="profileForm.city" /></el-form-item>
-              <el-form-item label="电话"><el-input v-model="profileForm.phone" /></el-form-item>
-              <el-form-item label="邮箱"><el-input v-model="profileForm.email" /></el-form-item>
               <el-form-item label="学历">
                 <el-select v-model="profileForm.education_level" style="width: 100%">
                   <el-option v-for="e in ['博士', '硕士', '本科', '大专']" :key="e" :label="e" :value="e" />
                 </el-select>
               </el-form-item>
-              <el-form-item label="学校"><el-input v-model="profileForm.school" /></el-form-item>
+              <el-form-item label="毕业学校"><el-input v-model="profileForm.school" /></el-form-item>
               <el-form-item label="专业"><el-input v-model="profileForm.major" /></el-form-item>
               <el-form-item label="工作年限">
                 <el-input-number v-model="profileForm.years_of_experience" :min="0" :max="40" controls-position="right" style="width: 100%" />
               </el-form-item>
+              <el-form-item label="电话"><el-input v-model="profileForm.phone" /></el-form-item>
+              <el-form-item label="邮箱"><el-input v-model="profileForm.email" /></el-form-item>
             </div>
             <el-form-item label="个人简介">
               <el-input v-model="profileForm.summary" type="textarea" :rows="3" />
@@ -121,59 +102,195 @@
             </el-timeline-item>
           </el-timeline>
           <el-button type="primary" plain size="small" :icon="Plus" @click="expDialogVisible = true">添加经历</el-button>
+        </template>
 
-          <el-divider content-position="left">AI 简历修改建议</el-divider>
-          <el-button type="warning" plain size="small" :icon="MagicStick" :loading="suggesting" @click="handleSuggestions">
-            生成简历修改建议
-          </el-button>
-          <div v-if="suggestions" class="suggestion-area">
-            <el-alert
-              v-if="suggestions.available === false"
-              type="info"
-              :closable="false"
-              show-icon
-              :title="suggestions.message"
-            />
-            <template v-else>
-              <div class="suggest-item">
-                <b>📝 个人简介建议</b>
-                <p>{{ suggestions.suggestions.summary_suggestion || '-' }}</p>
-              </div>
-              <div class="suggest-item">
-                <b>🛠️ 技能补强建议</b>
-                <p>{{ suggestions.suggestions.skills_suggestion || '-' }}</p>
-              </div>
-              <div v-if="suggestions.suggestions.experience_suggestions?.length" class="suggest-item">
-                <b>📈 经历描述优化</b>
-                <ul>
-                  <li v-for="(s, i) in suggestions.suggestions.experience_suggestions" :key="i">{{ s }}</li>
-                </ul>
-              </div>
-              <div v-if="suggestions.suggestions.highlight_points?.length" class="suggest-item">
-                <b>⭐ 可突出亮点</b>
-                <ul>
-                  <li v-for="(s, i) in suggestions.suggestions.highlight_points" :key="i">{{ s }}</li>
-                </ul>
-              </div>
-            </template>
-          </div>
-        </section>
-
-        <section v-else class="panel">
-          <header class="panel-header">
-            <span class="panel-title"><el-icon><User /></el-icon>手动创建求职画像</span>
-          </header>
-          <el-form :model="profileForm" label-width="100px" class="manual-form">
-            <el-form-item label="姓名"><el-input v-model="profileForm.name" /></el-form-item>
-            <el-form-item label="求职意向"><el-input v-model="profileForm.title" /></el-form-item>
-            <el-form-item label="城市"><el-input v-model="profileForm.city" /></el-form-item>
-            <el-form-item label="电话"><el-input v-model="profileForm.phone" /></el-form-item>
-            <el-form-item label="邮箱"><el-input v-model="profileForm.email" /></el-form-item>
+        <template v-else>
+          <p class="empty-tip">尚未建立求职画像，可上传简历自动生成，或手动填写下方信息创建。</p>
+          <el-form :model="profileForm" label-position="top" class="manual-form">
+            <div class="form-grid">
+              <el-form-item label="姓名"><el-input v-model="profileForm.name" /></el-form-item>
+              <el-form-item label="求职意向"><el-input v-model="profileForm.title" placeholder="如 Java后端开发" /></el-form-item>
+              <el-form-item label="所在城市"><el-input v-model="profileForm.city" /></el-form-item>
+              <el-form-item label="学历">
+                <el-select v-model="profileForm.education_level" style="width: 100%">
+                  <el-option v-for="e in ['博士', '硕士', '本科', '大专']" :key="e" :label="e" :value="e" />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="毕业学校"><el-input v-model="profileForm.school" /></el-form-item>
+              <el-form-item label="专业"><el-input v-model="profileForm.major" /></el-form-item>
+            </div>
             <el-button type="primary" :loading="savingProfile" @click="handleCreateProfile">创建画像</el-button>
           </el-form>
-        </section>
-      </div>
+        </template>
+      </section>
+
+      <!-- 求职偏好 -->
+      <section class="panel">
+        <header class="panel-header">
+          <span class="panel-title"><el-icon><Aim /></el-icon>求职偏好</span>
+          <el-button type="primary" plain size="small" :icon="Refresh" :loading="syncingPref" :disabled="!profile" @click="handleSyncPref">从画像同步</el-button>
+        </header>
+
+        <el-alert
+          v-if="consistencyWarning"
+          type="warning"
+          :closable="false"
+          show-icon
+          :title="consistencyWarning"
+          style="margin-bottom: 14px"
+        />
+
+        <el-form label-position="top" size="default">
+          <el-form-item label="目标职位">
+            <el-select v-model="pref.target_positions" multiple filterable allow-create default-first-option style="width: 100%" placeholder="如 Java后端开发" />
+          </el-form-item>
+          <el-form-item label="期望城市">
+            <el-select v-model="pref.cities" multiple filterable allow-create default-first-option style="width: 100%" placeholder="如 上海" />
+          </el-form-item>
+          <el-form-item label="薪资范围 (元/月)">
+            <div class="salary-range">
+              <el-input-number v-model="pref.salary_min" :min="0" :step="1000" controls-position="right" style="flex: 1" />
+              <span class="range-sep">~</span>
+              <el-input-number v-model="pref.salary_max" :min="0" :step="1000" controls-position="right" style="flex: 1" />
+            </div>
+          </el-form-item>
+          <el-form-item label="岗位类型">
+            <el-checkbox-group v-model="pref.job_types">
+              <el-checkbox value="全职">全职</el-checkbox>
+              <el-checkbox value="实习">实习</el-checkbox>
+              <el-checkbox value="校招">校招</el-checkbox>
+            </el-checkbox-group>
+          </el-form-item>
+          <el-form-item label="关键词">
+            <el-select v-model="pref.keywords" multiple filterable allow-create default-first-option style="width: 100%" placeholder="如 Java" />
+          </el-form-item>
+          <el-form-item label="行业偏好">
+            <el-select v-model="pref.industries" multiple filterable allow-create default-first-option style="width: 100%" placeholder="如 互联网、金融">
+              <el-option v-for="i in ['互联网/IT', '金融', '教育', '制造业', '电商', '医疗', '房地产', '咨询', '游戏', '新能源']" :key="i" :label="i" :value="i" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="公司类型">
+            <el-select v-model="pref.company_types" multiple filterable allow-create default-first-option style="width: 100%" placeholder="如 上市公司、国企">
+              <el-option v-for="c in ['上市公司', '国企', '外商独资', '合资', '民营/私企', '创业公司', '事业单位']" :key="c" :label="c" :value="c" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="自动匹配">
+            <el-switch v-model="pref.is_auto_match" />
+            <span class="form-hint">导入岗位后自动跑匹配评分</span>
+          </el-form-item>
+        </el-form>
+        <div class="pref-save-row">
+          <el-button type="primary" :loading="savingPref" @click="handleSavePref">保存偏好</el-button>
+        </div>
+      </section>
     </div>
+
+    <!-- AI 简历分析 -->
+    <section class="panel">
+      <header class="panel-header">
+        <span class="panel-title"><el-icon><MagicStick /></el-icon>AI 简历分析</span>
+      </header>
+      <p class="analysis-intro">对比简历画像与岗位 JD，找出技能缺口与表达问题，给出针对性修改建议。AI 不会直接改写简历，而是帮你定位差距，由你确认事实后自行修改。</p>
+      <el-radio-group v-model="analysisMode" style="margin-bottom: 14px">
+        <el-radio value="general">通用优化建议</el-radio>
+        <el-radio value="gap" :disabled="!profile">针对岗位差距分析</el-radio>
+      </el-radio-group>
+
+      <div v-if="analysisMode === 'general'">
+        <el-button type="warning" plain :icon="MagicStick" :loading="suggesting" :disabled="!profile" @click="handleSuggestions">
+          生成简历修改建议
+        </el-button>
+      </div>
+
+      <div v-else class="gap-controls">
+        <el-select v-model="selectedJobId" filterable placeholder="选择目标岗位" style="width: 340px" :loading="loadingJobs">
+          <el-option v-for="j in jobOptions" :key="j.id" :label="j.title + ' - ' + (j.company_name || '')" :value="j.id" />
+        </el-select>
+        <el-button type="warning" plain :icon="MagicStick" :loading="suggesting" :disabled="!selectedJobId" @click="handleGapAnalysis">
+          分析差距
+        </el-button>
+      </div>
+
+      <div v-if="suggestions" class="suggestion-area">
+        <el-alert
+          v-if="suggestions.available === false"
+          type="info"
+          :closable="false"
+          show-icon
+          :title="suggestions.message"
+        />
+        <template v-else-if="suggestions.mode === 'gap_analysis'">
+          <div class="gap-score-row">
+            <el-progress type="dashboard" :percentage="suggestions.suggestions.match_score || 0" :width="120" :color="scoreColor" />
+            <div class="gap-score-label">
+              <div class="match-score">整体匹配度</div>
+              <div class="match-level">{{ matchLevelText }}</div>
+            </div>
+          </div>
+          <div class="gap-section">
+            <div class="reason-label">已具备技能</div>
+            <div class="tag-list">
+              <el-tag v-for="s in suggestions.suggestions.matched_skills" :key="'m' + s" type="success" effect="plain" class="gap-tag">{{ s }}</el-tag>
+              <span v-if="!suggestions.suggestions.matched_skills?.length" class="text-muted">无</span>
+            </div>
+          </div>
+          <div class="gap-section">
+            <div class="reason-label">缺失技能</div>
+            <div class="tag-list">
+              <el-tag v-for="s in suggestions.suggestions.missing_skills" :key="'ms' + s" type="danger" effect="plain" class="gap-tag">{{ s }}</el-tag>
+              <span v-if="!suggestions.suggestions.missing_skills?.length" class="text-muted">无</span>
+            </div>
+          </div>
+          <div v-if="suggestions.suggestions.experience_gaps?.length" class="gap-section">
+            <div class="reason-label">经历差距</div>
+            <ul class="gap-list">
+              <li v-for="(s, i) in suggestions.suggestions.experience_gaps" :key="i">{{ s }}</li>
+            </ul>
+          </div>
+          <div v-if="suggestions.suggestions.expression_issues?.length" class="gap-section">
+            <div class="reason-label">表达问题</div>
+            <ul class="gap-list">
+              <li v-for="(s, i) in suggestions.suggestions.expression_issues" :key="i">{{ s }}</li>
+            </ul>
+          </div>
+          <div v-if="suggestions.suggestions.top_suggestions?.length" class="gap-section top-suggestions">
+            <div class="reason-label">优先修改建议</div>
+            <ol class="gap-list">
+              <li v-for="(s, i) in suggestions.suggestions.top_suggestions" :key="i">{{ s }}</li>
+            </ol>
+          </div>
+          <div v-if="suggestions.suggestions.evidence_questions?.length" class="gap-section">
+            <div class="reason-label">证据追问（确认你是否有这些经历，有则补进简历）</div>
+            <div v-for="(q, i) in suggestions.suggestions.evidence_questions" :key="i" class="evidence-item">
+              <el-tag size="small" type="warning" effect="plain">{{ q.skill }}</el-tag>
+              <span>{{ q.question }}</span>
+            </div>
+          </div>
+        </template>
+        <template v-else>
+          <div class="suggest-item">
+            <b>个人简介建议</b>
+            <p>{{ suggestions.suggestions.summary_suggestion || '-' }}</p>
+          </div>
+          <div class="suggest-item">
+            <b>技能补强建议</b>
+            <p>{{ suggestions.suggestions.skills_suggestion || '-' }}</p>
+          </div>
+          <div v-if="suggestions.suggestions.experience_suggestions?.length" class="suggest-item">
+            <b>经历描述优化</b>
+            <ul>
+              <li v-for="(s, i) in suggestions.suggestions.experience_suggestions" :key="i">{{ s }}</li>
+            </ul>
+          </div>
+          <div v-if="suggestions.suggestions.highlight_points?.length" class="suggest-item">
+            <b>可突出亮点</b>
+            <ul>
+              <li v-for="(s, i) in suggestions.suggestions.highlight_points" :key="i">{{ s }}</li>
+            </ul>
+          </div>
+        </template>
+      </div>
+    </section>
 
     <!-- 添加经历弹窗 -->
     <el-dialog v-model="expDialogVisible" title="添加经历" width="520px">
@@ -207,12 +324,13 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Aim, Document, MagicStick, Plus, Upload, User } from '@element-plus/icons-vue'
+import { Aim, Check, Document, MagicStick, Plus, Refresh, Upload, User } from '@element-plus/icons-vue'
 import {
-  addExperience, addSkill, createProfile, deleteExperience, deleteResume, deleteSkill,
-  getCurrentProfile, getPreference, getProfileSuggestions, getResumes, parseResume, savePreference, updateProfile, uploadResume,
+  activateResume, addExperience, addSkill, createProfile, deleteExperience, deleteResume, deleteSkill,
+  getCurrentProfile, getJobs, getPreference, getProfileSuggestions, getResumes, parseResume,
+  savePreference, syncPreferenceFromProfile, updateProfile, uploadResume,
 } from '@/api'
 
 const resumes = ref([])
@@ -220,9 +338,17 @@ const profile = ref(null)
 const uploading = ref(false)
 const savingProfile = ref(false)
 const savingPref = ref(false)
+const syncingPref = ref(false)
 const newSkill = ref('')
 const fileInput = ref(null)
 const expDialogVisible = ref(false)
+
+const analysisMode = ref('general')
+const selectedJobId = ref(null)
+const jobOptions = ref([])
+const loadingJobs = ref(false)
+const suggestions = ref(null)
+const suggesting = ref(false)
 
 const pref = reactive({
   target_positions: [], cities: [], salary_min: null, salary_max: null,
@@ -239,9 +365,32 @@ const expForm = reactive({
   description: '', start_date: null, end_date: null,
 })
 const expRangeValue = ref([])
-const suggestions = ref(null)
-const suggesting = ref(false)
 
+const consistencyWarning = computed(() => {
+  if (!profile.value) return ''
+  const posMismatch = profile.value.title && pref.target_positions.length && profile.value.title !== pref.target_positions[0]
+  const cityMismatch = profile.value.city && pref.cities.length && profile.value.city !== pref.cities[0]
+  if (posMismatch && cityMismatch) return '画像求职意向、城市与偏好不一致，可能影响岗位匹配准确度'
+  if (posMismatch) return '画像求职意向与偏好目标职位不一致，可能影响岗位匹配准确度'
+  if (cityMismatch) return '画像所在城市与偏好期望城市不一致，可能影响岗位匹配准确度'
+  return ''
+})
+
+const scoreColor = computed(() => {
+  const s = suggestions.value?.suggestions?.match_score || 0
+  if (s >= 80) return '#16a34a'
+  if (s >= 60) return '#0d9488'
+  if (s >= 40) return '#d97706'
+  return '#dc2626'
+})
+
+const matchLevelText = computed(() => {
+  const s = suggestions.value?.suggestions?.match_score || 0
+  if (s >= 80) return '高度匹配'
+  if (s >= 60) return '较好匹配'
+  if (s >= 40) return '部分匹配'
+  return '匹配度较低'
+})
 
 function fillProfileForm(p) {
   Object.assign(profileForm, {
@@ -261,7 +410,7 @@ function expTypeText(t) {
   return { education: '教育', work: '工作', project: '项目', certificate: '证书', award: '获奖', other: '其他' }[t] || t
 }
 function expRange(e) {
-  const fmt = (d) => (d ? d.slice(0, 10) : '至今')
+  const fmt = (d) => (d ? String(d).slice(0, 10) : '至今')
   return `${fmt(e.start_date)} ~ ${fmt(e.end_date)}`
 }
 
@@ -278,6 +427,18 @@ async function loadAll() {
   } catch { /* 忽略 */ }
 }
 
+async function loadJobOptions() {
+  loadingJobs.value = true
+  try {
+    const res = await getJobs({ page: 1, page_size: 50 })
+    jobOptions.value = res.items || res || []
+  } catch {
+    jobOptions.value = []
+  } finally {
+    loadingJobs.value = false
+  }
+}
+
 async function handleUpload(event) {
   const file = event.target.files?.[0]
   if (!file) return
@@ -292,37 +453,72 @@ async function handleUpload(event) {
   }
 }
 
+const parsingId = ref(null)
+const parseTimer = ref(null)
+
 async function handleParse(r) {
   await parseResume(r.id)
+  parsingId.value = r.id
   ElMessage.info('解析任务已启动，完成后将自动生成新画像')
-  for (let i = 0; i < 10; i++) {
-    await new Promise((res) => setTimeout(res, 2000))
-    const list = await getResumes()
-    const cur = list.find((x) => x.id === r.id)
-      if (cur && cur.parse_status !== 'PARSING') {
-        if (cur.parse_status === 'SUCCESS') {
-          ElMessage.success('简历解析完成，已生成新的求职画像')
-        } else {
-          ElMessage.warning(cur.fail_reason || '简历解析失败，可检查文件内容后重试')
+  if (parseTimer.value) clearInterval(parseTimer.value)
+  let attempts = 0
+  parseTimer.value = setInterval(async () => {
+    attempts++
+    try {
+      const list = await getResumes()
+      const cur = list.find((x) => x.id === r.id)
+      if (cur) {
+        resumes.value = list
+        if (cur.parse_status !== 'PARSING') {
+          clearInterval(parseTimer.value)
+          parseTimer.value = null
+          parsingId.value = null
+          if (cur.parse_status === 'SUCCESS') {
+            ElMessage.success('简历解析完成，已生成新的求职画像')
+          } else {
+            ElMessage.warning(cur.fail_reason || '简历解析失败，可检查文件内容后重试')
+          }
+          await loadAll()
         }
-        break
       }
+    } catch { /* ignore poll errors */ }
+    if (attempts > 30) {
+      clearInterval(parseTimer.value)
+      parseTimer.value = null
+      parsingId.value = null
+      ElMessage.warning('解析超时，请稍后刷新查看结果')
+      await loadAll()
+    }
+  }, 2000)
+}
+
+async function handleActivate(r) {
+  try {
+    await activateResume(r.id)
+    ElMessage.success(`已将「${r.file_name}」设为当前简历`)
+    await loadAll()
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.detail || '切换失败')
   }
-  await loadAll()
 }
 
 async function handleDelete(r) {
-  await ElMessageBox.confirm(`确定删除简历「${r.file_name}」吗？`, '提示', { type: 'warning' })
-  await deleteResume(r.id)
-  ElMessage.success('已删除')
-  await loadAll()
+  try {
+    await ElMessageBox.confirm(`确定删除简历「${r.file_name}」吗？`, '提示', { type: 'warning' })
+    await deleteResume(r.id)
+    ElMessage.success('已删除')
+    await loadAll()
+  } catch (e) {
+    if (e === 'cancel' || e === 'close') return
+    ElMessage.error(e?.response?.data?.detail || e.message || '删除失败')
+  }
 }
 
 async function handleSaveProfile() {
   savingProfile.value = true
   try {
     await updateProfile(profile.value.id, { ...profileForm })
-    ElMessage.success('画像已保存')
+    ElMessage.success('画像已确认，将用于岗位匹配和推荐')
     await loadAll()
   } finally {
     savingProfile.value = false
@@ -370,13 +566,16 @@ async function handleDeleteExp(e) {
   await loadAll()
 }
 
-async function handleSuggestions() {
-  if (!profile.value) return
-  suggesting.value = true
+async function handleSyncPref() {
+  syncingPref.value = true
   try {
-    suggestions.value = await getProfileSuggestions(profile.value.id)
+    const synced = await syncPreferenceFromProfile()
+    Object.assign(pref, synced)
+    ElMessage.success('已从画像同步求职偏好')
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.detail || '同步失败，请先确认画像')
   } finally {
-    suggesting.value = false
+    syncingPref.value = false
   }
 }
 
@@ -390,48 +589,81 @@ async function handleSavePref() {
   }
 }
 
-onMounted(loadAll)
+async function handleSuggestions() {
+  if (!profile.value) return
+  suggesting.value = true
+  try {
+    suggestions.value = await getProfileSuggestions(profile.value.id)
+  } finally {
+    suggesting.value = false
+  }
+}
+
+async function handleGapAnalysis() {
+  if (!profile.value || !selectedJobId.value) return
+  suggesting.value = true
+  try {
+    suggestions.value = await getProfileSuggestions(profile.value.id, selectedJobId.value)
+  } finally {
+    suggesting.value = false
+  }
+}
+
+onMounted(() => {
+  loadAll()
+  loadJobOptions()
+})
 </script>
 
 <style scoped>
-.resume-grid {
-  display: grid;
-  grid-template-columns: minmax(300px, 5fr) minmax(0, 11fr);
-  gap: 16px;
-  align-items: start;
-}
-@media (max-width: 1100px) {
-  .resume-grid { grid-template-columns: 1fr; }
-}
-.left-col, .right-col { display: flex; flex-direction: column; gap: 16px; }
+.resumes-page { display: flex; flex-direction: column; gap: 16px; }
 .panel {
   background: var(--jf-surface);
   border: 1px solid var(--jf-border);
   border-radius: var(--jf-radius);
   padding: 16px 20px;
 }
-
-.resume-item {
+.resume-cards { display: flex; flex-wrap: wrap; gap: 12px; }
+.resume-card {
+  position: relative;
+  width: 220px;
+  min-height: 120px;
+  border: 1px solid var(--jf-border-strong);
+  border-radius: var(--jf-radius-sm);
+  padding: 12px 14px;
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 10px;
-  padding: 12px 8px;
-  border-bottom: 1px solid var(--jf-border);
+  transition: border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+  background: var(--jf-surface);
 }
-.resume-item:last-child { border-bottom: none; }
+.resume-card:hover { border-color: var(--jf-primary); }
+.resume-card.active {
+  border-color: var(--jf-primary);
+  background: var(--jf-primary-softer);
+  box-shadow: 0 0 0 1px var(--jf-primary) inset;
+}
+.resume-card-head { display: flex; align-items: center; gap: 10px; min-height: 40px; }
 .file-icon {
-  width: 38px; height: 38px; border-radius: 10px; flex-shrink: 0;
+  width: 40px; height: 40px; border-radius: 10px; flex-shrink: 0;
   background: var(--jf-primary-softer); color: var(--jf-primary);
   display: flex; align-items: center; justify-content: center;
 }
-.resume-info { flex: 1; min-width: 0; }
+.resume-card-info { flex: 1; min-width: 0; }
 .resume-name { font-size: 14px; font-weight: 600; color: var(--jf-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .resume-meta { font-size: 12px; color: var(--jf-muted); display: flex; gap: 8px; align-items: center; margin-top: 4px; }
-.resume-fail { font-size: 12px; color: var(--jf-danger, #f56c6c); margin-top: 4px; line-height: 1.4; }
-
-.salary-range { display: flex; align-items: center; gap: 8px; width: 100%; }
-.range-sep { color: var(--jf-muted); }
-
+.resume-fail { font-size: 12px; color: var(--jf-danger); line-height: 1.4; }
+.resume-card-actions { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.resume-delete { margin-left: auto; flex-shrink: 0; }
+.main-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 1100px) {
+  .main-grid { grid-template-columns: 1fr; }
+}
 .form-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -442,25 +674,67 @@ onMounted(loadAll)
 }
 .profile-form :deep(.el-form-item) { margin-bottom: 14px; }
 .profile-form :deep(.el-form-item__label) { padding-bottom: 4px; }
-
+.empty-tip { color: var(--jf-ink-soft); font-size: 13px; margin-bottom: 14px; }
 .skill-area { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .skill-tag { margin: 0; }
-
 .exp-item { font-size: 14px; }
 .exp-tag { margin-left: 6px; }
 .exp-del { margin-left: 6px; }
 .exp-desc { color: var(--jf-ink-soft); font-size: 13px; margin-top: 4px; line-height: 1.6; }
-
+.salary-range { display: flex; align-items: center; gap: 8px; width: 100%; }
+.range-sep { color: var(--jf-muted); }
+.pref-save-row { display: flex; justify-content: flex-end; }
+.analysis-intro { color: var(--jf-ink-soft); font-size: 13px; margin-bottom: 14px; line-height: 1.7; }
+.gap-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .suggestion-area {
-  margin-top: 12px;
+  margin-top: 16px;
   background: var(--jf-accent-soft);
   border: 1px solid #fed7aa;
   border-radius: 10px;
-  padding: 14px 16px;
+  padding: 16px 18px;
 }
 .suggest-item { margin-bottom: 10px; font-size: 14px; }
 .suggest-item ul { padding-left: 20px; color: var(--jf-ink-soft); }
 .suggest-item p { color: var(--jf-ink-soft); margin-top: 4px; line-height: 1.6; }
+.gap-score-row { display: flex; align-items: center; gap: 18px; margin-bottom: 18px; }
+.gap-score-label .match-score { font-size: 16px; font-weight: 700; color: var(--jf-ink); }
+.gap-score-label .match-level { font-size: 13px; color: var(--jf-muted); margin-top: 2px; }
+.gap-section { margin-bottom: 14px; }
+.gap-section .reason-label { font-weight: 600; color: var(--jf-ink); margin-bottom: 6px; font-size: 13px; }
+.tag-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.gap-tag { margin: 0; }
+.gap-list { padding-left: 20px; color: var(--jf-ink-soft); line-height: 1.8; }
+.gap-list li { margin-bottom: 4px; }
+.top-suggestions {
+  background: #fff;
+  border: 1px solid #fed7aa;
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+.evidence-item { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 13px; color: var(--jf-ink-soft); }
 
-.manual-form { max-width: 560px; }
+.parse-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(255, 255, 255, 0.85);
+  border-radius: var(--jf-radius-sm);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  z-index: 10;
+}
+.parse-spinner {
+  width: 28px;
+  height: 28px;
+  border: 3px solid var(--jf-border-strong);
+  border-top-color: var(--jf-primary);
+  border-radius: 50%;
+  animation: jf-spin 0.8s linear infinite;
+}
+@keyframes jf-spin { to { transform: rotate(360deg); } }
+.parse-text { font-size: 12px; color: var(--jf-ink-soft); }
+
+.form-hint { margin-left: 10px; font-size: 12px; color: var(--jf-muted); }
 </style>

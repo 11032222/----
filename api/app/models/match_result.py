@@ -40,6 +40,7 @@ class MatchResult(Base):
     detail_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="PENDING")  # PENDING/RUNNING/SUCCESS/FAILED
     model_used: Mapped[str | None] = mapped_column(String(64), nullable=True)  # rule/llm
+    calculation_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), onupdate=func.now()

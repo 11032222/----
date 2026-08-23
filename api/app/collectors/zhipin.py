@@ -10,7 +10,7 @@ import httpx
 from app.collectors.base import PlatformAdapter
 from app.collectors.zhipin_cdp import crawl_jobs_sync, get_debug_port, launch_debug_chrome
 from app.collectors.zhaopin import parse_salary
-from app.services.job_text import format_job_text, parse_job_status, split_job_description
+from app.services.job_text import format_job_text, parse_job_status
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +101,19 @@ def _job_type_text(raw) -> str | None:
     return str(raw)
 
 
+def _company_field_from_lines(lines: list[str] | None, *labels: str) -> str | None:
+    for line in lines or []:
+        text = (line or "").strip()
+        if not text:
+            continue
+        for label in labels:
+            if label in text:
+                value = re.sub(rf"^.*?{re.escape(label)}\s*[:：]?\s*", "", text)
+                if value:
+                    return value.strip()
+    return None
+
+
 
 def _normalize_raw(raw: dict) -> dict | None:
     title = (raw.get("title") or raw.get("jobName") or "").strip()
@@ -120,6 +133,7 @@ def _normalize_raw(raw: dict) -> dict | None:
         path = f"https://www.zhipin.com/job_detail/{source_id}.html"
 
     detail = raw.get("detail") or {}
+    company_meta = detail.get("company_meta") or []
     description = format_job_text(
         raw.get("desc")
         or raw.get("description")
@@ -127,7 +141,6 @@ def _normalize_raw(raw: dict) -> dict | None:
         or detail.get("description")
         or ""
     )
-    responsibilities, requirements = split_job_description(description)
     welfare = detail.get("welfare") or []
     merged_tags = list(labels)
     for tag in welfare:
@@ -143,6 +156,14 @@ def _normalize_raw(raw: dict) -> dict | None:
         "scale": detail.get("company_scale") or None,
         "industry": detail.get("company_industry") or None,
         "company_type": detail.get("company_stage") or None,
+        "registered_capital": detail.get("company_registered_capital")
+        or _company_field_from_lines(company_meta, "注册资本", "注册资金"),
+        "social_insurance_count": detail.get("company_social_insurance_count")
+        or _company_field_from_lines(company_meta, "参保人数"),
+        "address": detail.get("company_address")
+        or _company_field_from_lines(company_meta, "注册地址", "公司地址", "企业地址"),
+        "website": detail.get("company_website")
+        or _company_field_from_lines(company_meta, "官网", "公司官网", "网址"),
     }
 
     return PlatformAdapter._build_job(
@@ -159,8 +180,8 @@ def _normalize_raw(raw: dict) -> dict | None:
         industry=company_info.get("industry"),
         tags=merged_tags,
         description=description or None,
-        responsibilities=responsibilities,
-        requirements=requirements,
+        responsibilities=None,
+        requirements=None,
         publish_time=datetime.now(),
         source="zhipin",
         source_url=path,
@@ -190,7 +211,7 @@ class ZhipinAdapter(PlatformAdapter):
         http_err = None
         # 调试 Chrome 已就绪时直接走 CDP，跳过必定失败的公开接口
         if get_debug_port():
-            raw_jobs = crawl_jobs_sync(keyword, city_code, salary_code, pages, with_detail=True, detail_max=8)
+            raw_jobs = crawl_jobs_sync(keyword, city_code, salary_code, pages, with_detail=True, detail_max=60)
         else:
             try:
                 raw_jobs = self._search_http(keyword, city_code, salary_code, pages, page_size)
@@ -198,7 +219,7 @@ class ZhipinAdapter(PlatformAdapter):
                 http_err = exc
                 logger.warning("BOSS HTTP 采集失败，尝试 CDP: %s", exc)
             if not raw_jobs:
-                raw_jobs = crawl_jobs_sync(keyword, city_code, salary_code, pages, with_detail=True, detail_max=8)
+                raw_jobs = crawl_jobs_sync(keyword, city_code, salary_code, pages, with_detail=True, detail_max=60)
                 if http_err:
                     logger.info("BOSS 已回退 CDP，HTTP 错误已忽略")
 

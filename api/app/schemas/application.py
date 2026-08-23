@@ -10,6 +10,13 @@ class ApplicationCreate(BaseModel):
     note: str | None = None
 
 
+class PlatformSubmitRequest(BaseModel):
+    """平台自动投递；resume=True 表示用户已处理 WAITING_USER 页面。"""
+
+    resume: bool = False
+    message: str | None = None
+
+
 class ApplicationStatusUpdate(BaseModel):
     status: str
     comment: str | None = None

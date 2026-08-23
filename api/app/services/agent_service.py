@@ -7,11 +7,18 @@ from sqlalchemy.orm import Session
 from app.models.agent_task import AgentLog, AgentTask
 
 
-def create_task(db: Session, user_id: int, task_type: str, **input_data) -> AgentTask:
+def create_task(
+    db: Session,
+    user_id: int,
+    task_type: str,
+    *,
+    initial_status: str = "CREATED",
+    **input_data,
+) -> AgentTask:
     task = AgentTask(
         user_id=user_id,
         task_type=task_type,
-        status="CREATED",
+        status=initial_status,
         input_json=json.dumps(input_data, ensure_ascii=False),
     )
     db.add(task)

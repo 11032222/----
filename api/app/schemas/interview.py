@@ -233,9 +233,22 @@ class InterviewQuestionOut(BaseModel):
 
 
 class QuestionIn(BaseModel):
-    question: str
+    question: str = Field(min_length=1)
     my_answer: str | None = None
-    mastery: str | None = None  # MASTERED/PARTIAL/FAILED
+    mastery: str = "PARTIAL"  # MASTERED/PARTIAL/FAILED
+
+    @field_validator("question")
+    @classmethod
+    def _strip_question(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("面试问题不能为空")
+        return value
+
+    @field_validator("mastery")
+    @classmethod
+    def _validate_mastery(cls, value: str) -> str:
+        return _check_enum(value, MASTERY_VALUES, "掌握度") or "PARTIAL"
 
 
 class QuestionOut(BaseModel):

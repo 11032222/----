@@ -15,9 +15,13 @@ class CompanyOut(BaseModel):
     scale: str | None = None
     address: str | None = None
     website: str | None = None
+    registered_capital: str | None = None
+    social_insurance_count: str | None = None
     description: str | None = None
     profile_json: str | None = None
     risk_level: str
     risk_reasons: str | None = None
+    avoid_advice: bool | None = None
+    avoid_reasons: str | None = None
     profile_status: str
     profile_updated_at: datetime | None = None

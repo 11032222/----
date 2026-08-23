@@ -145,16 +145,25 @@ def build_application_email(
     return to_addr, subject, body, attachments
 
 
-def submit_application_by_email(app_id: int) -> None:
+def submit_application_by_email(app_id: int, task_id: int | None = None) -> None:
     """后台执行邮件投递（独立 DB 会话，由 BackgroundTasks 调用）。"""
     from app.core.database import SessionLocal
 
     db = SessionLocal()
     try:
+        from app.services import agent_service
+
+        task = agent_service.get_task(db, task_id)
+        if task:
+            agent_service.set_status(db, task, "RUNNING", progress=10, message="开始准备投递邮件")
         app = db.get(Application, app_id)
         if app is None:
+            if task:
+                task = agent_service.get_task(db, task.id)
+                if task:
+                    agent_service.set_status(db, task, "FAILED", error="投递记录不存在")
             return
-        if app.status == "PENDING":
+        if app.status in ("PENDING", "FAILED"):
             transition(db, app, "SUBMITTING", operator="SYSTEM", comment="开始投递")
 
         job = db.get(Job, app.job_id)
@@ -181,18 +190,38 @@ def submit_application_by_email(app_id: int) -> None:
             transition(
                 db, app, "SUBMITTED", operator="SYSTEM", comment="邮件已发送至演示收件箱"
             )
+            if task:
+                task = agent_service.get_task(db, task.id)
+                if task:
+                    agent_service.set_status(db, task, "SUCCESS", progress=100, message="投递完成")
         else:
-            app.note = f"邮件发送失败: {error}"
+            error_text = str(error or "邮件发送失败")
+            app.note = f"邮件发送失败: {error_text}"
             transition(
                 db,
                 app,
                 "FAILED",
                 operator="SYSTEM",
-                comment=f"邮件发送失败: {error[:300]}",
+                comment=f"邮件发送失败: {error_text[:300]}",
             )
+            if task:
+                task = agent_service.get_task(db, task.id)
+                if task:
+                    agent_service.set_status(
+                        db, task, "FAILED", progress=100, error=error_text
+                    )
     except Exception as exc:  # noqa: BLE001
         logger.exception("投递任务异常 application_id=%s", app_id)
         db.rollback()
+        failed = db.get(Application, app_id)
+        if failed and failed.status == "SUBMITTING":
+            failed.status = "FAILED"
+            failed.note = f"投递任务异常: {str(exc)[:300]}"
+            db.commit()
+        if task_id:
+            task = agent_service.get_task(db, task_id)
+            if task:
+                agent_service.set_status(db, task, "FAILED", error=str(exc)[:500])
     finally:
         db.close()
 

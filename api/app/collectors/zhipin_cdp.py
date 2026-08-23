@@ -126,6 +126,11 @@ DETAIL_EXTRACT_JS = r"""
     o.company_meta = bits.slice(0, 8);
     o.company_stage = bits.find(t => /融资|未融资|上市|天使|A轮|B轮|C轮/.test(t)) || '';
     o.company_industry = bits.find(t => t.length <= 12 && /互联|软件|科技|金融|教育|医疗|电商|制造/.test(t)) || '';
+    o.company_registered_capital = bits.find(t => /注册资本|注册资金/.test(t)) || '';
+    o.company_social_insurance_count = bits.find(t => /参保人数/.test(t)) || '';
+    o.company_address = bits.find(t => /注册地址|公司地址|企业地址|地址/.test(t)) || '';
+    const link = sider.querySelector('a[href^="http"]');
+    o.company_website = link ? (link.getAttribute('href') || '') : '';
   }
   const bi = $('.job-boss-info');
   if (bi) {
@@ -335,6 +340,7 @@ async def fetch_detail(cdp, sid, job: dict) -> dict:
         return job
     full = url if url.startswith("http") else f"{BASE_URL}{url}"
     try:
+        await asyncio.sleep(random.uniform(0.3, 0.8))
         await cdp.send("Page.navigate", {"url": full}, sid)
         deadline = asyncio.get_event_loop().time() + 6
         d: dict = {}
@@ -450,7 +456,7 @@ async def crawl_jobs(query: str, city_code: str, salary_code: str | None, max_pa
                 if rnd < max_pages:
                     await asyncio.sleep(0.4)
             if with_detail and all_jobs:
-                todo = all_jobs[: max(1, min(detail_max, 8))]
+                todo = all_jobs[: max(1, detail_max)]
                 logger.info("BOSS 并行抓取详情 %s/%s", len(todo), len(all_jobs))
                 await fetch_details_parallel(cdp, todo)
             return all_jobs

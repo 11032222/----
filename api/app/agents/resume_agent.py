@@ -134,6 +134,41 @@ class ResumeAgent:
         data.setdefault("highlight_points", [])
         return data
 
+    def gap_analysis(
+        self, profile_data: dict, job_data: dict, user_id: int | None = None
+    ) -> dict | None:
+        """JD-简历 Gap Analysis：对比岗位要求与候选人画像，找出技能缺口和表达问题。
+
+        参考 AI简历优化思路.pdf 的 V1 方案：不直接改简历，而是告诉用户差距在哪。
+        """
+        if not llm_service.is_available(user_id):
+            return None
+        prompt = (
+            "你是招聘匹配分析专家。请对比候选人简历画像与岗位 JD，做 Gap Analysis，只输出 JSON：\n"
+            "{\n"
+            '  "match_score": 整数0-100表示整体匹配度,\n'
+            '  "matched_skills": ["候选人已具备且岗位要求的技能"],\n'
+            '  "missing_skills": ["岗位要求但候选人简历未体现的技能"],\n'
+            '  "experience_gaps": ["经历方面的差距描述(60字内)"],\n'
+            '  "expression_issues": ["简历表达方面的问题,如缺少量化指标/描述过于笼统等(60字内)"],\n'
+            '  "top_suggestions": ["最值得修改的3个地方,按优先级排序(80字内)"],\n'
+            '  "evidence_questions": [{"skill": "技能名", "question": "你是否使用过该技术?具体场景是什么?"}]\n'
+            "}\n"
+            "注意：不要编造候选人没有的经历。matched_skills 和 missing_skills 要基于实际内容判断。\n\n"
+            f"候选人画像：{self._compact(profile_data)}\n\n"
+            f"岗位信息：{self._compact(job_data)}"
+        )
+        data = llm_service.chat_json([{"role": "user", "content": prompt}], user_id=user_id)
+        if not data:
+            return None
+        data.setdefault("matched_skills", [])
+        data.setdefault("missing_skills", [])
+        data.setdefault("experience_gaps", [])
+        data.setdefault("expression_issues", [])
+        data.setdefault("top_suggestions", [])
+        data.setdefault("evidence_questions", [])
+        return data
+
     @staticmethod
     def _compact(data: dict) -> str:
         import json
@@ -163,17 +198,21 @@ class ResumeAgent:
         name = self._find_name(text, lines)
         school = self._find_school(text)
         skills = self._find_skills(text)
+        title = self._find_label(text, ("求职意向", "应聘职位", "目标职位", "期望职位"))
+        city = self._find_label(text, ("所在城市", "现居地", "居住地"))
+        major = self._find_label(text, ("专业", "所学专业"))
+        summary = self._find_label(text, ("个人简介", "个人概述", "自我评价"))
         return {
             "name": name,
-            "title": None,
+            "title": title,
             "phone": phone,
             "email": email,
-            "city": None,
+            "city": city,
             "years_of_experience": self._find_years(text),
             "education_level": self._find_education(text),
             "school": school,
-            "major": None,
-            "summary": None,
+            "major": major,
+            "summary": summary,
             "skills": [{"name": s, "level": None, "years": None} for s in skills[:12]],
             "experiences": [],
         }
@@ -205,6 +244,16 @@ class ResumeAgent:
     def _find_school(text: str) -> str | None:
         m = re.search(r"[\u4e00-\u9fa5]{2,15}(大学|学院)", text)
         return m.group(0) if m else None
+
+    @staticmethod
+    def _find_label(text: str, labels: tuple[str, ...]) -> str | None:
+        """提取“字段：值”格式，兼容 PDF/DOCX 常见的中英文冒号。"""
+        label_pattern = "|".join(re.escape(label) for label in labels)
+        match = re.search(rf"(?:{label_pattern})\s*[：:]\s*([^\n|]{1,80})", text, re.IGNORECASE)
+        if not match:
+            return None
+        value = re.sub(r"\s+", " ", match.group(1)).strip(" ：:|·")
+        return value or None
 
     @staticmethod
     def _find_skills(text: str) -> list[str]:

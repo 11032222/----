@@ -18,10 +18,14 @@ class Company(Base):
     scale: Mapped[str | None] = mapped_column(String(64), nullable=True)  # 100-299人
     address: Mapped[str | None] = mapped_column(String(255), nullable=True)
     website: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    registered_capital: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    social_insurance_count: Mapped[str | None] = mapped_column(String(64), nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     profile_json: Mapped[str | None] = mapped_column(Text, nullable=True)  # Company Agent 输出
     risk_level: Mapped[str] = mapped_column(String(16), default="NORMAL")  # NORMAL/WARNING/HIGH
     risk_reasons: Mapped[str | None] = mapped_column(Text, nullable=True)
+    avoid_advice: Mapped[bool | None] = mapped_column(nullable=True)
+    avoid_reasons: Mapped[str | None] = mapped_column(Text, nullable=True)
     profile_status: Mapped[str] = mapped_column(
         String(32), default="NOT_ANALYZED"
     )  # NOT_ANALYZED/PENDING/ANALYZED/FAILED

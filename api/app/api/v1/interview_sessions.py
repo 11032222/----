@@ -11,7 +11,7 @@ from app.agents.llm import llm_service
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.core.media import VIDEO_SUFFIXES, extract_audio, is_video
-from app.models.interview import InterviewQuestion, InterviewReview, InterviewSession
+from app.models.interview import Interview, InterviewQuestion, InterviewReview, InterviewSession
 from app.models.user import User
 from app.schemas.interview import (
     QuestionIn,
@@ -46,6 +46,14 @@ def _get_session(db: Session, session_id: int, user_id: int) -> InterviewSession
     if item is None or item.user_id != user_id:
         raise HTTPException(status_code=404, detail="面试会话不存在")
     return item
+
+
+def _validate_interview_link(db: Session, interview_id: int | None, user_id: int) -> None:
+    if interview_id is None:
+        return
+    interview = db.get(Interview, interview_id)
+    if interview is None or interview.user_id != user_id:
+        raise HTTPException(status_code=404, detail="面试记录不存在")
 
 
 def _review_to_out(review: InterviewReview) -> ReviewOut:
@@ -130,6 +138,7 @@ def create_session(
     title = (data.title or "").strip()
     if not title:
         raise HTTPException(status_code=400, detail="会话标题不能为空")
+    _validate_interview_link(db, data.interview_id, current_user.id)
     item = InterviewSession(
         user_id=current_user.id,
         title=title,
@@ -165,6 +174,8 @@ def update_session(
     updates = data.model_dump(exclude_unset=True)
     if "title" in updates and not (updates.get("title") or "").strip():
         raise HTTPException(status_code=400, detail="会话标题不能为空")
+    if "interview_id" in updates:
+        _validate_interview_link(db, updates.get("interview_id"), current_user.id)
     for field, value in updates.items():
         setattr(item, field, value)
     db.commit()

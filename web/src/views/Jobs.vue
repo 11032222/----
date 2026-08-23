@@ -53,6 +53,11 @@
     <section class="panel list-panel">
       <header class="panel-header">
         <span class="panel-title"><el-icon><OfficeBuilding /></el-icon>岗位列表 <el-tag size="small" effect="plain" type="info">{{ total }} 个岗位</el-tag></span>
+        <el-popconfirm title="确定清除已下线（CLOSED/EXPIRED）的岗位吗？" @confirm="handleClearClosed">
+          <template #reference>
+            <el-button :icon="Delete" type="danger" plain size="small">清除已下线</el-button>
+          </template>
+        </el-popconfirm>
       </header>
       <el-table :data="jobs" @row-click="(row) => $router.push(`/jobs/${row.id}`)">
         <el-table-column label="职位" min-width="210">
@@ -101,13 +106,14 @@
             <el-button v-else link type="primary" size="small" @click.stop="handleMatch(row)">分析</el-button>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="150" fixed="right">
+        <el-table-column label="操作" width="190" fixed="right">
           <template #default="{ row }">
             <el-button :icon="Star" link :type="row.is_favorite ? 'warning' : 'info'" @click.stop="toggleFavorite(row)">
               {{ row.is_favorite ? '已收藏' : '收藏' }}
             </el-button>
             <el-button v-if="row.is_applied" link disabled>已投递</el-button>
             <el-button v-else link type="primary" @click.stop="$router.push(`/jobs/${row.id}`)">投递</el-button>
+            <el-button :icon="Delete" link type="danger" @click.stop="handleDelete(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -148,6 +154,18 @@
           <el-button :icon="Monitor" :loading="launchingChrome" @click="launchChrome">启动调试 Chrome</el-button>
           <span class="hint">{{ zhipinReady ? '已连接，请确认已登录 BOSS' : '会弹出独立窗口，登录一次即可' }}</span>
         </el-form-item>
+        <el-alert
+          v-if="importForm.platforms.includes('zhaopin')"
+          :title="zhaopinReady ? '已连接调试 Chrome，请确认在同一窗口中也登录了智联招聘' : '智联招聘也需在调试 Chrome 中登录后才能采集'"
+          :type="zhaopinReady ? 'success' : 'warning'"
+          show-icon
+          :closable="false"
+          style="margin-bottom: 12px"
+        />
+        <el-form-item v-if="importForm.platforms.includes('zhaopin')" label="智联登录">
+          <el-button :icon="Monitor" :loading="launchingZhaopin" @click="launchZhaopin" :disabled="!zhipinReady">登录智联招聘</el-button>
+          <span class="hint">{{ zhaopinReady ? '已在同一浏览器打开智联登录页' : '请先启动调试 Chrome' }}</span>
+        </el-form-item>
         <el-form-item label="智能补全">
           <el-switch v-model="importForm.use_profile" />
           <span class="hint">根据简历画像与求职偏好自动填充空项</span>
@@ -183,20 +201,26 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onActivated, reactive, ref } from 'vue'
 import { ElMessage, ElNotification } from 'element-plus'
+
+defineOptions({ name: 'Jobs' })
 import { Aim, DataLine, Download, Monitor, OfficeBuilding, RefreshLeft, Search, Star } from '@element-plus/icons-vue'
+import { Delete } from '@element-plus/icons-vue'
 import {
   addFavorite,
   getCollectors,
   getCurrentProfile,
   launchZhipinChrome,
+  navigateZhaopinLogin,
   getJobs,
   getJobSources,
   getPreference,
   importJobs,
   matchJob,
   removeFavorite,
+  deleteJob,
+  clearJobs,
 } from '@/api'
 
 const CITIES = ['北京', '上海', '深圳', '杭州', '广州', '成都', '南京', '武汉', '西安', '苏州', '长沙', '郑州']
@@ -231,6 +255,8 @@ const importForm = reactive({
 })
 
 const zhipinReady = computed(() => collectors.value.find((c) => c.id === 'zhipin')?.ready)
+const zhaopinReady = computed(() => collectors.value.find((c) => c.id === 'zhaopin')?.ready)
+const launchingZhaopin = ref(false)
 const zhipinHint = computed(() => {
   if (zhipinReady.value) return '已检测到调试 Chrome，BOSS 直聘可以采集。'
   return '还没检测到调试 Chrome。点下面按钮启动，并在弹出窗口登录 BOSS 直聘。'
@@ -272,6 +298,18 @@ async function toggleFavorite(row) {
   load()
 }
 
+async function handleDelete(row) {
+  await deleteJob(row.id)
+  ElMessage.success('已删除')
+  load()
+}
+
+async function handleClearClosed() {
+  const res = await clearJobs()
+  ElMessage.success(res.message)
+  load()
+}
+
 async function handleMatch(row) {
   ElMessage.info(`正在分析「${row.title}」...`)
   await matchJob(row.id)
@@ -306,6 +344,18 @@ async function launchChrome() {
     ElMessage.error(err?.response?.data?.detail || err.message || '启动失败')
   } finally {
     launchingChrome.value = false
+  }
+}
+
+async function launchZhaopin() {
+  launchingZhaopin.value = true
+  try {
+    const res = await navigateZhaopinLogin()
+    ElMessage.success(res.message || '已打开智联登录页')
+  } catch (err) {
+    ElMessage.error(err?.response?.data?.detail || err.message || '打开失败')
+  } finally {
+    launchingZhaopin.value = false
   }
 }
 
@@ -383,7 +433,7 @@ async function submitImport() {
   }
 }
 
-onMounted(load)
+onActivated(load)
 </script>
 
 <style scoped>

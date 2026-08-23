@@ -2,13 +2,9 @@
   <div class="codex-settings">
     <!-- 左侧分类导航 -->
     <aside class="settings-nav">
-      <div class="search-box">
-        <el-icon class="search-icon"><Search /></el-icon>
-        <input v-model="searchQuery" class="search-input" placeholder="搜索设置" />
-      </div>
       <div class="nav-list">
         <button
-          v-for="cat in filteredCategories"
+          v-for="cat in categories"
           :key="cat.id"
           class="nav-item"
           :class="{ active: section === cat.id }"
@@ -18,7 +14,6 @@
           <span>{{ cat.label }}</span>
         </button>
       </div>
-      <div v-if="!filteredCategories.length" class="nav-empty">无匹配分类</div>
     </aside>
 
     <!-- 右侧设置面板 -->
@@ -81,183 +76,172 @@
         </div>
       </template>
 
-                  <!-- ===== 模型服务 ===== -->
+      <!-- ===== 模型服务 ===== -->
       <template v-else-if="section === 'model'">
-        <header class="content-head">
-          <div class="head-row">
-            <div>
-              <h2>模型服务</h2>
-              <p>配置大模型，解锁简历解析与智能匹配</p>
-            </div>
-            <div class="status-pill" :class="modelStatus.ok ? 'online' : 'offline'">
-              <span class="status-dot"></span>
-              <span>{{ modelStatus.ok ? `已启用 ${modelForm.model || ''}` : '未配置 · 规则引擎' }}</span>
-            </div>
-          </div>
+        <header class="content-head model-content-head">
+          <h2>模型</h2>
+          <p>填入各提供方的 API 密钥即可使用其模型。</p>
         </header>
 
-        <div class="model-panel">
-          <div class="panel-head">
-            <div>
-              <h3>我的模型配置</h3>
-              <p>可保存多套，随时切换当前使用</p>
+        <div class="model-provider-list">
+          <article v-for="cfg in configs" :key="cfg.id" class="model-provider-card">
+            <div class="model-provider-name">
+              <strong>{{ configDisplayName(cfg) }}</strong>
+              <span
+                class="provider-state-dot"
+                :class="cfg.is_active && isConfigReady(cfg) ? 'ready' : 'muted'"
+                :title="cfg.is_active ? (isConfigReady(cfg) ? '当前使用，配置完整' : '当前使用，配置不完整') : '未启用'"
+              ><span class="sr-only">{{ cfg.is_active ? '当前使用' : '未启用' }}</span></span>
             </div>
-            <el-button size="small" type="primary" plain :icon="Plus" @click="resetForm">新建配置</el-button>
-          </div>
-
-          <div v-if="configs.length" class="model-configs">
-            <div
-              v-for="cfg in configs"
-              :key="cfg.id"
-              class="model-config"
-              :class="{ active: cfg.is_active, editing: editingId === cfg.id }"
-              @click="editConfig(cfg)"
-            >
-              <span class="cfg-badge" :style="{ background: providerColor(cfg) }">{{ providerShort(cfg) }}</span>
-              <div class="cfg-info">
-                <div class="cfg-title">
-                  <span class="cfg-name">{{ cfg.name || '模型配置' }}</span>
-                  <span v-if="cfg.is_active" class="cfg-active-badge">
-                    <el-icon :size="12"><CircleCheckFilled /></el-icon>
-                    使用中
-                  </span>
-                </div>
-                <div class="cfg-sub">
-                  <span>{{ providerLabel(cfg) }}</span>
-                  <span class="cfg-dot"></span>
-                  <span class="cfg-model">{{ cfg.model }}</span>
-                </div>
-              </div>
-              <div class="cfg-actions" @click.stop>
-                <el-button v-if="!cfg.is_active" size="small" text type="primary" @click="handleActivate(cfg.id)">设为当前</el-button>
-                <el-button size="small" text :loading="testingConfigId === cfg.id" @click="handleTestConfig(cfg)">测试</el-button>
-                <el-tooltip content="编辑" placement="top">
-                  <el-button size="small" text circle :icon="EditPen" @click="editConfig(cfg)" aria-label="编辑配置" />
-                </el-tooltip>
-                <el-tooltip content="删除" placement="top">
-                  <el-button size="small" text circle type="danger" :icon="Delete" @click="handleDeleteConfig(cfg)" aria-label="删除配置" />
-                </el-tooltip>
-              </div>
+            <div class="model-provider-actions">
+              <button
+                type="button"
+                class="model-outline-button model-test-button"
+                :disabled="testingConfigId === cfg.id"
+                :aria-busy="testingConfigId === cfg.id"
+                @click="handleTestConfig(cfg)"
+              >{{ testingConfigId === cfg.id ? '测试中…' : '测试' }}</button>
+              <button type="button" class="model-outline-button" @click="editConfig(cfg)">编辑</button>
             </div>
-          </div>
-          <div v-else class="config-empty">
-            <el-icon :size="30"><DataAnalysis /></el-icon>
-            <p>还没有模型配置，点击右上角「新建配置」开始</p>
-          </div>
+          </article>
         </div>
 
-        <div class="model-panel">
-          <div class="panel-head">
-            <div>
-              <h3>{{ editingId ? '配置详情' : '新建配置' }}</h3>
-              <p>{{ editingId ? '修改后保存即可生效' : '选择服务商并填写连接信息' }}</p>
+        <section v-if="editorOpen" class="model-editor-card" aria-label="模型提供方配置">
+          <div class="model-basic-fields">
+            <div class="model-field provider-select-field">
+              <label for="model-provider">提供方</label>
+              <el-select id="model-provider" v-model="preset" filterable @change="selectProvider" placeholder="选择提供方">
+                <el-option v-for="p in providerList" :key="p.id" :label="p.label" :value="p.id" />
+              </el-select>
             </div>
-            <el-tag v-if="editingId && isEditingActive" type="success" effect="plain" size="small">当前使用</el-tag>
+
+            <div class="model-field">
+              <label for="model-api-key">API 密钥</label>
+              <el-input
+                id="model-api-key"
+                v-model="modelForm.api_key"
+                type="password"
+                show-password
+                autocomplete="new-password"
+                :placeholder="modelForm.api_key_masked ? `已配置 ${modelForm.api_key_masked}，留空保持不变` : (isLocalEndpoint ? '本机服务可以留空' : '输入 API 密钥')"
+                :aria-invalid="!!fieldErrors.api_key"
+                aria-describedby="api-key-field-error"
+              />
+              <span v-if="fieldErrors.api_key" id="api-key-field-error" class="field-error" role="alert">{{ fieldErrors.api_key }}</span>
+            </div>
           </div>
 
-          <div class="panel-body">
-            <div>
-              <h4 class="sub-title">服务商</h4>
-              <div class="provider-grid">
-                <button
-                  v-for="p in providerList"
-                  :key="p.id"
-                  type="button"
-                  class="provider-card"
-                  :class="{ active: preset === p.id }"
-                  @click="selectProvider(p.id)"
+          <button
+            type="button"
+            class="custom-settings-toggle"
+            :aria-expanded="customSettingsOpen"
+            aria-controls="custom-model-settings"
+            @click="customSettingsOpen = !customSettingsOpen"
+          >
+            <span class="disclosure-arrow" :class="{ open: customSettingsOpen }" aria-hidden="true">›</span>
+            <span>自定义设置</span>
+          </button>
+
+          <div v-if="customSettingsOpen" id="custom-model-settings" class="custom-model-settings">
+            <div class="model-field">
+              <label for="model-base-url">API 地址</label>
+              <el-input
+                id="model-base-url"
+                v-model="modelForm.base_url"
+                :placeholder="currentPreset.base_url || 'https://api.example.com/v1'"
+                :aria-invalid="!!fieldErrors.base_url"
+                aria-describedby="base-url-field-error"
+              />
+              <span v-if="fieldErrors.base_url" id="base-url-field-error" class="field-error" role="alert">{{ fieldErrors.base_url }}</span>
+            </div>
+
+            <div class="model-catalog">
+              <div class="model-catalog-head">
+                <div>
+                  <b>模型</b>
+                  <span>每套配置使用一个默认模型</span>
+                </div>
+                <div class="catalog-actions">
+                  <button type="button" class="model-text-button" @click="restoreDefaultModel">恢复默认模型</button>
+                  <button type="button" class="model-text-button" :disabled="testingModel" @click="handleTestModel">
+                    {{ testingModel ? '检测中…' : '检测连接' }}
+                  </button>
+                </div>
+              </div>
+              <div class="model-catalog-row">
+                <el-select
+                  id="model-id"
+                  v-model="modelForm.model"
+                  filterable
+                  allow-create
+                  default-first-option
+                  placeholder="模型 ID"
+                  :aria-invalid="!!fieldErrors.model"
+                  aria-describedby="model-field-error"
                 >
-                  <span class="provider-badge" :style="{ background: p.color }">{{ p.short }}</span>
-                  <span class="provider-name">{{ p.label }}</span>
-                  <span class="provider-proto">{{ p.protocolLabel }}</span>
-                  <span class="provider-note">{{ p.note }}</span>
-                  <el-icon v-if="preset === p.id" class="provider-check"><CircleCheckFilled /></el-icon>
-                </button>
+                  <el-option v-for="m in currentModels" :key="m" :label="m" :value="m" />
+                </el-select>
+                <span class="model-protocol-name">{{ protocolShortLabel }}</span>
+              </div>
+              <span v-if="fieldErrors.model" id="model-field-error" class="field-error" role="alert">{{ fieldErrors.model }}</span>
+            </div>
+
+            <div class="model-optional-grid">
+              <div class="model-field">
+                <label for="model-config-name">配置名称</label>
+                <el-input id="model-config-name" v-model="configName" placeholder="例如：DeepSeek 工作账号" />
+              </div>
+              <div class="model-field">
+                <label for="model-protocol">接口协议</label>
+                <el-select id="model-protocol" v-model="modelForm.protocol">
+                  <el-option v-for="proto in PROTOCOLS" :key="proto.value" :label="proto.label" :value="proto.value" />
+                </el-select>
+              </div>
+              <div class="model-field">
+                <label for="model-asr">语音转写模型</label>
+                <el-input id="model-asr" v-model="modelForm.asr_model" placeholder="whisper-1" />
+              </div>
+              <div class="model-field model-enabled-field">
+                <label>启用此配置</label>
+                <div class="enabled-control"><el-switch v-model="modelForm.enabled" /><span>{{ modelForm.enabled ? '已启用' : '已停用' }}</span></div>
               </div>
             </div>
-
-            <div>
-              <h4 class="sub-title">连接参数</h4>
-              <div class="form-grid">
-                <div class="field">
-                  <label>配置名称</label>
-                  <el-input v-model="configName" placeholder="例如：日常-通义、深度-Claude" />
-                  <span class="field-hint">方便区分多套模型</span>
-                </div>
-                <div class="field">
-                  <label>模型名称</label>
-                  <el-select
-                    v-model="modelForm.model"
-                    filterable
-                    allow-create
-                    default-first-option
-                    placeholder="选择或输入模型名称"
-                  >
-                    <el-option v-for="m in currentModels" :key="m" :label="m" :value="m" />
-                  </el-select>
-                  <span class="field-hint">可选用常用模型或自定义输入</span>
-                </div>
-                <div class="field span-2">
-                  <label>API Key</label>
-                  <el-input
-                    v-model="modelForm.api_key"
-                    type="password"
-                    show-password
-                    :placeholder="modelForm.api_key_masked ? `已配置 ${modelForm.api_key_masked}，留空保持不变` : 'sk-...'"
-                  />
-                  <span class="field-hint">{{ modelForm.api_key_masked ? '已配置，留空保持不变' : '填入服务商提供的密钥' }}</span>
-                </div>
-                <div class="field span-2">
-                  <label>Base URL</label>
-                  <el-input v-model="modelForm.base_url" :placeholder="currentPreset.base_url || 'https://api.example.com/v1'" />
-                </div>
-                <div class="field span-2">
-                  <label>语音转写模型（ASR）</label>
-                  <el-input v-model="modelForm.asr_model" placeholder="whisper-1" />
-                  <span class="field-hint">用于面试问答语音转文字，需当前服务支持 /audio/transcriptions 接口</span>
-                </div>
-                <div class="field">
-                  <label>启用模型服务</label>
-                  <el-switch v-model="modelForm.enabled" />
-                  <span class="field-hint">关闭后自动使用规则引擎</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="advanced-block">
-              <el-collapse class="advanced-collapse">
-                <el-collapse-item title="接口协议（默认 OpenAI 兼容协议）" name="protocol">
-                  <div class="setting-row">
-                    <div class="row-info"><span class="row-label">协议</span><span class="row-desc">按服务商选择对应协议，普通用户无需修改</span></div>
-                    <el-select v-model="modelForm.protocol" class="row-control">
-                      <el-option v-for="proto in PROTOCOLS" :key="proto.value" :label="proto.label" :value="proto.value" />
-                    </el-select>
-                  </div>
-                </el-collapse-item>
-              </el-collapse>
-            </div>
-
-            <div class="editor-actions">
-              <el-button type="primary" :loading="savingModel" @click="handleSaveModel">{{ editingId ? '保存修改' : '添加配置' }}</el-button>
-              <el-button :loading="testingModel" @click="handleTestModel">测试连接</el-button>
-              <el-button v-if="editingId && !isEditingActive" @click="handleSaveAndActivate">保存并设为当前</el-button>
-            </div>
-            <el-alert
-              v-if="modelTestResult"
-              :type="modelTestResult.ok ? 'success' : 'error'"
-              :closable="false"
-              show-icon
-              :title="modelTestResult.ok ? `连接成功（${modelTestResult.latency_ms}ms）：${modelTestResult.reply}` : `连接失败：${modelTestResult.error}`"
-            />
           </div>
-        </div>
 
-        <el-alert
-          type="info"
-          :closable="false"
-          show-icon
-          title="配置后可解锁：简历解析（Resume Agent）、岗位匹配推荐理由（Matching Agent）、简历修改建议。未配置时自动使用规则引擎。"
-        />
+          <div v-if="modelTestResult" class="diagnostic-result" :class="{ success: modelTestResult.ok }" :role="modelTestResult.ok ? 'status' : 'alert'" aria-live="polite">
+            <div class="diagnostic-head">
+              <div><b>{{ modelTestResult.ok ? '连接检测通过' : '连接检测未通过' }}</b><span v-if="modelTestResult.phase"> · {{ diagnosticPhaseLabel(modelTestResult.phase) }}</span></div>
+              <span v-if="modelTestResult.latency_ms">{{ modelTestResult.latency_ms }} ms</span>
+            </div>
+            <p v-if="modelTestResult.error" class="diagnostic-error">{{ modelTestResult.error }}</p>
+            <p v-else class="diagnostic-reply">模型回复：{{ modelTestResult.reply }}</p>
+            <div v-if="modelTestResult.steps?.length" class="diagnostic-steps">
+              <div v-for="step in modelTestResult.steps" :key="step.key" class="diagnostic-step" :class="step.status">
+                <span class="diagnostic-icon" aria-hidden="true">{{ step.status === 'success' ? '✓' : step.status === 'failed' ? '!' : '·' }}</span>
+                <div><b>{{ step.label }}</b><span>{{ step.message }}</span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="model-editor-footer">
+            <div class="model-footer-secondary">
+              <button v-if="editingId && !isEditingActive" type="button" class="model-text-button" @click="handleActivate(editingId)">设为当前</button>
+              <button v-if="editingId" type="button" class="model-text-button danger" @click="handleDeleteConfig(currentEditingConfig)">删除配置</button>
+            </div>
+            <div class="model-footer-actions">
+              <button type="button" class="model-outline-button" @click="closeModelEditor">取消</button>
+              <button type="button" class="model-save-button" :disabled="savingModel || !canSaveModel" @click="handleSaveModel">
+                {{ savingModel ? '保存中…' : '保存' }}
+              </button>
+            </div>
+          </div>
+          <p v-if="!canSaveModel" class="model-save-hint">{{ saveDisabledReason }}</p>
+        </section>
+
+        <div v-else class="add-provider-grid">
+          <button type="button" class="add-provider-button" @click="openModelEditor(false)"><span aria-hidden="true">＋</span>添加提供方</button>
+          <button type="button" class="add-provider-button" @click="openModelEditor(true)"><span aria-hidden="true">＋</span>添加自定义提供方</button>
+        </div>
       </template>
 
       <!-- ===== 系统 ===== --><!-- ===== 系统 ===== -->
@@ -331,26 +315,19 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Briefcase, CircleCheckFilled, DataAnalysis, Delete, EditPen, InfoFilled, Monitor, Plus, Search, Setting, User } from '@element-plus/icons-vue'
+import { Briefcase, DataAnalysis, InfoFilled, Monitor, User } from '@element-plus/icons-vue'
 import { activateModelConfig, createModelConfig, deleteModelConfig, getMe, getSystemStatus, listModelConfigs, testModelConfig, testModelConfigById, updateModelConfig, updateUser } from '@/api'
 import { useUserStore } from '@/stores/user'
 
 const store = useUserStore()
 const section = ref('general')
-const searchQuery = ref('')
 
 const categories = [
-  { id: 'general', label: '常规', icon: User },
-  { id: 'model', label: '模型服务', icon: DataAnalysis },
+  { id: 'general', label: '通用设置', icon: User },
+  { id: 'model', label: '模型', icon: DataAnalysis },
   { id: 'system', label: '系统', icon: Monitor },
   { id: 'about', label: '关于', icon: InfoFilled },
 ]
-
-const filteredCategories = computed(() => {
-  const q = searchQuery.value.trim().toLowerCase()
-  if (!q) return categories
-  return categories.filter((c) => c.label.toLowerCase().includes(q))
-})
 
 const saving = ref(false)
 const userForm = reactive({ real_name: '', email: '', phone: '' })
@@ -364,10 +341,13 @@ const preset = ref('qwen')
 const savingModel = ref(false)
 const testingModel = ref(false)
 const modelTestResult = ref(null)
+const fieldErrors = reactive({ name: '', api_key: '', base_url: '', model: '', protocol: '' })
 const configs = ref([])
 const editingId = ref(null)
 const testingConfigId = ref(null)
 const configName = ref('模型配置')
+const editorOpen = ref(false)
+const customSettingsOpen = ref(false)
 
 const PROTOCOLS = [
   { value: 'openai-compatible', label: 'OpenAI 兼容协议', desc: 'Chat Completions，绝大多数服务商都支持' },
@@ -422,24 +402,51 @@ const providerList = [
 
 const currentPreset = computed(() => PRESETS[preset.value] || PRESETS.custom)
 const currentModels = computed(() => MODEL_OPTIONS[preset.value] || [])
-
-const modelStatus = computed(() => ({
-  ok: status.value.llm_available,
-}))
+const isLocalEndpoint = computed(() => /localhost|127\.0\.0\.1|0\.0\.0\.0/i.test(modelForm.base_url || ''))
 const isEditingActive = computed(() => {
   const c = configs.value.find((x) => x.id === editingId.value)
   return c ? c.is_active : false
 })
+const currentEditingConfig = computed(() => configs.value.find((x) => x.id === editingId.value) || null)
+const protocolShortLabel = computed(() => PROTOCOLS.find((item) => item.value === modelForm.protocol)?.label || '自定义协议')
+const canSaveModel = computed(() => {
+  const base = (modelForm.base_url || '').trim()
+  const hasKey = !!modelForm.api_key || !!modelForm.api_key_masked || isLocalEndpoint.value
+  return /^https?:\/\/[^\s]+$/i.test(base) && !!(modelForm.model || '').trim() && hasKey
+})
+const saveDisabledReason = computed(() => {
+  const base = (modelForm.base_url || '').trim()
+  if (!base) return '请先在“自定义设置”中填写 API 地址。'
+  if (!/^https?:\/\/[^\s]+$/i.test(base)) return 'API 地址必须是完整的 http(s) 地址。'
+  if (!(modelForm.model || '').trim()) return '请先填写模型 ID。'
+  if (!modelForm.api_key && !modelForm.api_key_masked && !isLocalEndpoint.value) return '请先填写 API 密钥。'
+  return ''
+})
+
+function diagnosticPhaseLabel(phase) {
+  return ({
+    config: '配置校验', endpoint: '接口地址', network: '网络连接',
+    auth: '身份认证', http: '服务响应', model: '模型调用', response: '响应解析', success: '全部通过',
+  })[phase] || phase
+}
 
 function selectProvider(id) {
   preset.value = id
+  // 切换提供方后旧密钥通常不再有效，必须明确填写新密钥，避免误把旧凭据用于新服务。
+  if (editingId.value) modelForm.api_key_masked = ''
   const p = PRESETS[id]
   if (p) {
     modelForm.protocol = p.protocol
     modelForm.base_url = p.base_url
     modelForm.model = p.model
   }
+  if (!editingId.value) {
+    configName.value = providerList.find((item) => item.id === id)?.label || '模型配置'
+  }
+  if (id === 'custom') customSettingsOpen.value = true
   modelTestResult.value = null
+  fieldErrors.base_url = ''
+  fieldErrors.model = ''
 }
 
 function detectPreset(cfg) {
@@ -457,19 +464,43 @@ function providerMeta(cfg) {
   const detected = detectPreset(cfg)
   return providerList.find((x) => x.id === detected) || { color: 'linear-gradient(135deg,#94a3b8,#cbd5e1)', short: '自', label: '自定义' }
 }
-function providerColor(cfg) { return providerMeta(cfg).color }
-function providerShort(cfg) { return providerMeta(cfg).short }
 function providerLabel(cfg) { return providerMeta(cfg).label }
+function configDisplayName(cfg) {
+  const name = (cfg.name || '').trim()
+  return name && name !== '模型配置' ? name : providerLabel(cfg)
+}
+function isConfigReady(cfg) {
+  return cfg.enabled !== false && !!cfg.base_url && (!!cfg.api_key_masked || /localhost|127\.0\.0\.1|0\.0\.0\.0/i.test(cfg.base_url))
+}
 
-function resetForm() {
+function resetForm(custom = false) {
   editingId.value = null
-  configName.value = '模型配置'
   modelForm.api_key = ''
   modelForm.api_key_masked = ''
   modelForm.asr_model = 'whisper-1'
   modelForm.enabled = true
   modelTestResult.value = null
-  selectProvider('qwen')
+  Object.keys(fieldErrors).forEach((key) => { fieldErrors[key] = '' })
+  customSettingsOpen.value = custom
+  selectProvider(custom ? 'custom' : 'qwen')
+}
+
+function openModelEditor(custom = false) {
+  resetForm(custom)
+  editorOpen.value = true
+}
+
+function closeModelEditor() {
+  editorOpen.value = false
+  editingId.value = null
+  modelTestResult.value = null
+  Object.keys(fieldErrors).forEach((key) => { fieldErrors[key] = '' })
+}
+
+function restoreDefaultModel() {
+  modelForm.model = currentPreset.value.model || ''
+  fieldErrors.model = ''
+  modelTestResult.value = null
 }
 
 function editConfig(cfg) {
@@ -485,7 +516,28 @@ function editConfig(cfg) {
     enabled: cfg.enabled !== false,
   })
   preset.value = detectPreset(cfg)
+  editorOpen.value = true
+  customSettingsOpen.value = false
   modelTestResult.value = null
+  Object.keys(fieldErrors).forEach((key) => { fieldErrors[key] = '' })
+}
+
+function validateModelForm({ requireKey = true } = {}) {
+  Object.keys(fieldErrors).forEach((key) => { fieldErrors[key] = '' })
+  const base = (modelForm.base_url || '').trim()
+  const keyRequired = requireKey && !modelForm.api_key && !modelForm.api_key_masked
+  if (!base) fieldErrors.base_url = '请填写 Base URL'
+  else if (!/^https?:\/\/[^\s]+$/i.test(base)) fieldErrors.base_url = '必须是完整的 http(s) 地址'
+  if (!(modelForm.model || '').trim()) fieldErrors.model = '请填写模型名称'
+  if (keyRequired && !/localhost|127\.0\.0\.1|0\.0\.0\.0/i.test(base)) fieldErrors.api_key = '非本机服务必须填写 API Key'
+  return !Object.values(fieldErrors).some(Boolean)
+}
+
+function applyApiError(error) {
+  const fields = error?.response?.data?.detail?.fields || error?.detail?.fields || {}
+  Object.keys(fieldErrors).forEach((key) => { fieldErrors[key] = fields[key] || '' })
+  const message = error?.response?.data?.detail?.message || error?.message || '请求失败，请检查配置'
+  ElMessage.error(message)
 }
 
 async function refreshConfigs() {
@@ -495,21 +547,53 @@ async function refreshConfigs() {
 }
 
 async function handleActivate(id) {
-  await activateModelConfig(id)
-  await refreshConfigs()
-  const active = configs.value.find((c) => c.is_active)
-  if (active) editConfig(active)
-  ElMessage.success('已切换当前模型')
+  try {
+    await activateModelConfig(id)
+    await refreshConfigs()
+    try { status.value = await getSystemStatus() } catch { /* 忽略 */ }
+    ElMessage.success('已切换当前模型')
+  } catch (error) {
+    applyApiError(error)
+  }
 }
 
 async function handleDeleteConfig(cfg) {
+  if (!cfg) return
   try {
     await ElMessageBox.confirm(`确定删除「${cfg.name || '模型配置'}」吗？`, '删除确认', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
     await deleteModelConfig(cfg.id)
-    if (cfg.id === editingId.value) resetForm()
+    if (cfg.id === editingId.value) closeModelEditor()
     await refreshConfigs()
     ElMessage.success('模型配置已删除')
-  } catch { /* 用户取消 */ }
+  } catch (error) {
+    if (error === 'cancel' || error === 'close') return
+    applyApiError(error)
+  }
+}
+
+async function handleTestConfig(cfg) {
+  testingConfigId.value = cfg.id
+  try {
+    const result = await testModelConfigById(cfg.id)
+    if (result.ok) {
+      const latency = result.latency_ms ? `（${result.latency_ms} ms）` : ''
+      ElMessage.success(`连接测试通过${latency}`)
+      return
+    }
+
+    editConfig(cfg)
+    customSettingsOpen.value = true
+    modelTestResult.value = result
+    ElMessage.error(`连接测试失败：${result.error || '请检查 API 地址、密钥和模型 ID'}`)
+  } catch (error) {
+    editConfig(cfg)
+    customSettingsOpen.value = true
+    const message = error?.response?.data?.detail?.message || error?.message || '测试请求失败，请检查后端服务'
+    modelTestResult.value = { ok: false, phase: 'network', error: message, steps: [] }
+    applyApiError(error)
+  } finally {
+    testingConfigId.value = null
+  }
 }
 
 const mailModeText = computed(() => ({ smtp: 'SMTP 真实邮箱', mailhog: 'MailHog 本地邮箱', mock: 'Mock 模拟' })[import.meta.env.VITE_MAIL_MODE || 'smtp'] || 'smtp')
@@ -517,23 +601,8 @@ const smtpHost = import.meta.env.VITE_SMTP_HOST || 'smtp.qq.com（api/.env）'
 const smtpUser = import.meta.env.VITE_SMTP_USER || '2174935034@qq.com（api/.env）'
 const demoInbox = import.meta.env.VITE_DEMO_INBOX || '2174935034@qq.com（api/.env）'
 
-async function handleTestConfig(cfg) {
-  testingConfigId.value = cfg.id
-  try {
-    const res = await testModelConfigById(cfg.id)
-    if (res.ok) {
-      ElMessage.success(`连接成功（${res.latency_ms}ms）：${res.reply}`)
-    } else {
-      ElMessage.error(`连接失败：${res.error}`)
-    }
-  } catch {
-    ElMessage.error('测试请求失败，请稍后重试')
-  } finally {
-    testingConfigId.value = null
-  }
-}
-
 async function handleSaveModel() {
+  if (!validateModelForm({ requireKey: !editingId.value })) return false
   savingModel.value = true
   try {
     const isEdit = !!editingId.value
@@ -562,32 +631,34 @@ async function handleSaveModel() {
     ElMessage.success(isEdit ? '模型配置已保存' : '模型配置已添加')
     await refreshConfigs()
     try { status.value = await getSystemStatus() } catch { /* 忽略 */ }
+    closeModelEditor()
+    return true
+  } catch (error) {
+    applyApiError(error)
+    return false
   } finally {
     savingModel.value = false
   }
 }
 
-async function handleSaveAndActivate() {
-  await handleSaveModel()
-  if (editingId.value) {
-    await handleActivate(editingId.value)
-  }
-}
-
 async function handleTestModel() {
-  if (!modelForm.base_url || (!modelForm.api_key && !modelForm.api_key_masked)) {
-    ElMessage.warning('请填写 Base URL 与 API Key')
-    return
-  }
+  // 编辑已有配置且密钥留空时，调用保存配置的测试接口，绝不把掩码当作真实 Key。
+  const hasSavedKey = !!editingId.value && !!modelForm.api_key_masked && !modelForm.api_key
+  if (!validateModelForm({ requireKey: !hasSavedKey })) return
   testingModel.value = true
   try {
-    modelTestResult.value = await testModelConfig({
-      protocol: modelForm.protocol,
-      api_key: modelForm.api_key || modelForm.api_key_masked,
-      base_url: modelForm.base_url,
-      model: modelForm.model,
-      enabled: true,
-    })
+    modelTestResult.value = hasSavedKey
+      ? await testModelConfigById(editingId.value)
+      : await testModelConfig({
+        protocol: modelForm.protocol,
+        api_key: modelForm.api_key,
+        base_url: modelForm.base_url,
+        model: modelForm.model,
+        enabled: true,
+      })
+  } catch (error) {
+    modelTestResult.value = { ok: false, error: '测试请求失败，请检查后端服务', steps: [] }
+    applyApiError(error)
   } finally {
     testingModel.value = false
   }
@@ -600,12 +671,11 @@ async function load() {
   try {
     status.value = await getSystemStatus()
   } catch { /* 忽略 */ }
-    try {
+  try {
     const list = await listModelConfigs()
     configs.value = list
-    const active = list.find((c) => c.is_active) || list[0]
-    if (active) editConfig(active)
-    else resetForm()
+    resetForm(false)
+    editorOpen.value = false
   } catch { /* 忽略 */ }
 }
 
@@ -629,7 +699,9 @@ onMounted(load)
   grid-template-columns: 220px minmax(0, 1fr);
   gap: 16px;
   align-items: start;
+  min-width: 0;
 }
+.codex-settings > * { min-width: 0; }
 @media (max-width: 900px) {
   .codex-settings { grid-template-columns: 1fr; }
 }
@@ -694,6 +766,7 @@ onMounted(load)
   border-radius: var(--jf-radius);
   padding: 24px 28px;
   min-height: 520px;
+  min-width: 0;
 }
 .content-head { margin-bottom: 18px; }
 .content-head h2 { font-size: 18px; font-weight: 700; color: var(--jf-ink); }
@@ -736,74 +809,296 @@ onMounted(load)
 .about-sub { font-size: 12px; color: var(--jf-muted); margin-top: 2px; }
 .about-text { color: var(--jf-ink-soft); line-height: 1.8; font-size: 13px; max-width: 560px; }
 
-/* 模型服务 */
-.head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-.status-pill { display: inline-flex; align-items: center; gap: 7px; padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 500; border: 1px solid var(--jf-border); background: var(--jf-surface); color: var(--jf-ink-soft); }
-.status-pill .status-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
-.status-pill.online { color: #0f766e; border-color: #a7f3d0; background: #ecfdf5; }
-.status-pill.online .status-dot { background: #10b981; box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.15); }
-.status-pill.offline { color: #64748b; }
-.status-pill.offline .status-dot { background: #94a3b8; }
-
-.provider-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 0; }
-@media (max-width: 1100px) { .provider-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (max-width: 700px) { .provider-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.provider-card {
-  position: relative;
+/* 模型页：参照桌面端设置面板，默认只展示提供方，复杂项按需展开。 */
+.codex-settings {
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 32px;
+}
+.settings-nav {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.nav-list { gap: 4px; }
+.nav-item {
+  min-height: 48px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  font-size: 14px;
+  color: var(--jf-ink);
+}
+.nav-item:hover { background: #f4f5f6; color: var(--jf-ink); }
+.nav-item.active { background: #eceff2; color: var(--jf-ink); font-weight: 600; }
+.settings-content {
+  padding: 0 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  min-height: 540px;
+}
+.model-content-head { margin: 4px 0 30px; }
+.model-content-head h2 { font-size: 18px; font-weight: 700; }
+.model-content-head p { margin-top: 8px; font-size: 13px; line-height: 1.6; color: var(--jf-muted); }
+.model-provider-list { display: grid; gap: 12px; }
+.model-provider-card {
+  min-width: 0;
+  min-height: 72px;
+  padding: 12px 16px 12px 20px;
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  padding: 12px;
-  border: 1px solid var(--jf-border);
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border: 1px solid var(--jf-border-strong, #dfe3e8);
+  border-radius: 16px;
+  background: var(--jf-surface);
+}
+.model-provider-name { min-width: 0; display: flex; align-items: center; gap: 8px; }
+.model-provider-name strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--jf-ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+.model-provider-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; }
+.provider-state-dot { width: 9px; height: 9px; flex: 0 0 9px; border-radius: 50%; background: #a7adb5; }
+.provider-state-dot.ready { background: #22c55e; }
+.model-outline-button,
+.model-save-button,
+.add-provider-button,
+.model-text-button {
+  font: inherit;
+  touch-action: manipulation;
+}
+.model-outline-button {
+  min-height: 40px;
+  padding: 0 18px;
+  border: 1px solid var(--jf-border-strong, #dfe3e8);
+  border-radius: 999px;
+  background: var(--jf-surface);
+  color: var(--jf-ink);
+  font-size: 14px;
+  cursor: pointer;
+  transition: background-color .16s ease, border-color .16s ease;
+}
+.model-outline-button:hover { border-color: #b7bdc5; background: #f7f8f9; }
+.model-test-button { color: #59616b; }
+.model-test-button:disabled { opacity: .58; cursor: wait; }
+.add-provider-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 16px;
+}
+.add-provider-button {
+  min-height: 60px;
+  padding: 12px 16px;
+  border: 1px dashed #d4d8dd;
+  border-radius: 16px;
+  background: transparent;
+  color: var(--jf-ink);
+  font-size: 14px;
+  cursor: pointer;
+  transition: background-color .16s ease, border-color .16s ease;
+}
+.add-provider-button span { margin-right: 5px; font-size: 19px; vertical-align: -1px; }
+.add-provider-button:hover { border-color: #aeb5bd; background: #f7f8f9; }
+.model-editor-card {
+  min-width: 0;
+  margin-top: 16px;
+  padding: 22px;
+  border-radius: 16px;
+  background: #f5f6f7;
+}
+.model-basic-fields { display: grid; gap: 18px; }
+.model-field { min-width: 0; display: grid; gap: 8px; }
+.model-field label,
+.model-catalog-head b { color: #68707a; font-size: 13px; font-weight: 600; }
+.provider-select-field { width: min(326px, 100%); }
+.model-field :deep(.el-input__wrapper),
+.model-field :deep(.el-select__wrapper),
+.model-catalog-row :deep(.el-input__wrapper),
+.model-catalog-row :deep(.el-select__wrapper) {
+  min-height: 44px;
   border-radius: 12px;
   background: var(--jf-surface);
-  cursor: pointer;
-  text-align: left;
-  font-family: inherit;
-  transition: all 0.18s ease;
+  box-shadow: 0 0 0 1px #dfe3e8 inset;
 }
-.provider-card:hover { border-color: var(--jf-primary); background: var(--jf-primary-softer); }
-.provider-card.active { border-color: var(--jf-primary); background: var(--jf-primary-soft); box-shadow: inset 0 0 0 1px var(--jf-primary); }
-.provider-badge { width: 34px; height: 34px; border-radius: 10px; color: #fff; font-weight: 700; font-size: 13px; display: flex; align-items: center; justify-content: center; }
-.provider-name { font-size: 13px; font-weight: 600; color: var(--jf-ink); }
-.provider-proto { font-size: 10px; color: var(--jf-primary-darker); background: var(--jf-primary-soft); padding: 1px 7px; border-radius: 999px; margin-top: 2px; }
-.provider-note { font-size: 11px; color: var(--jf-muted); }
-.provider-check { position: absolute; top: 10px; right: 10px; color: var(--jf-primary); }
-
-.advanced-collapse { border: 1px solid var(--jf-border); border-radius: var(--jf-radius); background: var(--jf-surface); }
-.advanced-collapse :deep(.el-collapse-item__header) { font-size: 13px; font-weight: 600; color: var(--jf-ink-soft); background: transparent; padding: 0 14px; }
-.advanced-collapse :deep(.el-collapse-item__wrap) { background: transparent; }
-.advanced-collapse :deep(.el-collapse-item__content) { padding: 0 14px 16px; }
-
-/* 模型配置卡片 + 编辑面板 */
-.model-panel { background: var(--jf-surface); border: 1px solid var(--jf-border); border-radius: 14px; padding: 18px; margin-bottom: 18px; }
-.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-.panel-head h3 { font-size: 15px; font-weight: 700; color: var(--jf-ink); }
-.panel-head p { font-size: 12px; color: var(--jf-muted); margin-top: 2px; }
-.model-configs { display: flex; flex-direction: column; gap: 8px; }
-.model-config { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--jf-border); border-radius: 12px; background: var(--jf-surface); cursor: pointer; transition: all 0.18s ease; }
-.model-config:hover { border-color: var(--jf-primary); box-shadow: 0 2px 12px rgba(13, 148, 136, 0.08); }
-.model-config.editing { border-color: var(--jf-primary); }
-.model-config.active { border-color: var(--jf-primary); background: var(--jf-primary-soft); }
-.cfg-badge { width: 36px; height: 36px; border-radius: 10px; color: #fff; font-weight: 700; font-size: 13px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
-.cfg-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.cfg-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.cfg-name { font-size: 13px; font-weight: 600; color: var(--jf-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cfg-active-badge { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; color: #0f766e; background: #d1fae5; border-radius: 999px; padding: 1px 8px; font-weight: 600; }
-.cfg-sub { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--jf-muted); min-width: 0; }
-.cfg-sub > span:first-child { color: var(--jf-ink-soft); }
-.cfg-dot { width: 3px; height: 3px; border-radius: 50%; background: var(--jf-border-strong); flex-shrink: 0; }
-.cfg-model { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; color: var(--jf-ink-soft); }
-.cfg-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
-.config-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 24px 0; color: var(--jf-muted); font-size: 13px; }
-.panel-body { display: flex; flex-direction: column; gap: 18px; }
-.sub-title { font-size: 12px; font-weight: 600; color: var(--jf-muted); text-transform: uppercase; letter-spacing: 0.4px; margin-bottom: 10px; }
-.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 16px; }
-.field { display: flex; flex-direction: column; gap: 6px; }
-.field.span-2 { grid-column: span 2; }
-.field label { font-size: 13px; font-weight: 600; color: var(--jf-ink); }
-.field-hint { font-size: 11px; color: var(--jf-muted); }
-.editor-actions { display: flex; align-items: center; gap: 10px; padding-top: 2px; flex-wrap: wrap; }
-.advanced-block { margin-top: 2px; }
+.model-field :deep(.is-focus .el-input__wrapper),
+.model-field :deep(.el-select__wrapper.is-focused),
+.model-catalog-row :deep(.el-select__wrapper.is-focused) {
+  box-shadow: 0 0 0 2px var(--jf-primary) inset;
+}
+.custom-settings-toggle {
+  width: 100%;
+  min-height: 48px;
+  margin-top: 18px;
+  padding: 14px 0 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  border: 0;
+  border-top: 1px solid #dadddf;
+  background: transparent;
+  color: #555d66;
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.disclosure-arrow { display: inline-block; font-size: 20px; line-height: 16px; transform-origin: center; transition: transform .16s ease; }
+.disclosure-arrow.open { transform: rotate(90deg); }
+.custom-model-settings { display: grid; gap: 20px; padding-top: 8px; }
+.model-catalog { padding-top: 18px; border-top: 1px solid #dadddf; }
+.model-catalog-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+.model-catalog-head b,
+.model-catalog-head span { display: block; }
+.model-catalog-head > div:first-child span { margin-top: 4px; color: #7b838d; font-size: 12px; }
+.catalog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px 20px; }
+.model-text-button {
+  min-height: 28px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: #6d747d;
+  font-size: 13px;
+  cursor: pointer;
+}
+.model-text-button:hover { color: var(--jf-ink); }
+.model-text-button.danger { color: #c2413b; }
+.model-text-button:disabled { opacity: .45; cursor: not-allowed; }
+.model-catalog-row {
+  min-width: 0;
+  padding: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(150px, .8fr);
+  gap: 8px;
+  align-items: center;
+  border: 1px solid #d8dce1;
+  border-radius: 12px;
+}
+.model-protocol-name {
+  min-width: 0;
+  padding: 0 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #7b838d;
+  font-size: 12px;
+}
+.model-optional-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 16px;
+  padding-top: 18px;
+  border-top: 1px solid #dadddf;
+}
+.model-enabled-field { align-content: start; }
+.enabled-control { min-height: 44px; display: flex; align-items: center; gap: 10px; color: #69717a; font-size: 13px; }
+.model-editor-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 22px;
+}
+.model-footer-secondary,
+.model-footer-actions { display: flex; align-items: center; gap: 12px; }
+.model-footer-actions { margin-left: auto; }
+.model-save-button {
+  min-height: 42px;
+  padding: 0 22px;
+  border: 1px solid #11151b;
+  border-radius: 999px;
+  background: #11151b;
+  color: #fff;
+  font-size: 14px;
+  cursor: pointer;
+  transition: opacity .16s ease, background-color .16s ease;
+}
+.model-save-button:hover { background: #252b33; }
+.model-save-button:disabled { border-color: #a9adb2; background: #a9adb2; cursor: not-allowed; opacity: 1; }
+.model-save-hint { margin: 10px 2px 0; color: #7b838d; font-size: 12px; text-align: right; }
+.diagnostic-result {
+  margin-top: 18px;
+  padding: 13px 14px;
+  border: 1px solid #fecaca;
+  border-radius: 12px;
+  background: #fff7f7;
+  overflow-wrap: anywhere;
+}
+.diagnostic-result.success { border-color: #a7f3d0; background: #f0fdf4; }
+.diagnostic-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #b91c1c; font-size: 13px; }
+.diagnostic-result.success .diagnostic-head { color: #047857; }
+.diagnostic-head span { color: #6f7780; font-size: 11px; font-weight: 400; }
+.diagnostic-error,
+.diagnostic-reply { margin: 7px 0 10px; color: var(--jf-ink-soft); font-size: 12px; line-height: 1.55; }
+.diagnostic-steps { display: grid; gap: 7px; }
+.diagnostic-step { display: flex; align-items: flex-start; gap: 8px; color: var(--jf-ink-soft); font-size: 11px; }
+.diagnostic-icon { width: 17px; height: 17px; flex: 0 0 17px; display: grid; place-items: center; border-radius: 50%; background: #e2e8f0; color: #64748b; font-weight: 700; }
+.diagnostic-step.success .diagnostic-icon { background: #d1fae5; color: #047857; }
+.diagnostic-step.failed .diagnostic-icon { background: #fee2e2; color: #b91c1c; }
+.diagnostic-step b,
+.diagnostic-step div > span { display: block; }
+.diagnostic-step b { color: var(--jf-ink); }
+.diagnostic-step div > span { margin-top: 1px; color: #6f7780; }
+.field-error { color: #c62828; font-size: 12px; line-height: 1.5; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.model-outline-button:focus-visible,
+.model-save-button:focus-visible,
+.add-provider-button:focus-visible,
+.model-text-button:focus-visible,
+.custom-settings-toggle:focus-visible {
+  outline: 2px solid var(--jf-primary);
+  outline-offset: 2px;
+}
+@media (max-width: 800px) {
+  .codex-settings { grid-template-columns: 180px minmax(0, 1fr); gap: 20px; }
+  .settings-content { padding-right: 0; }
+  .model-optional-grid { grid-template-columns: 1fr; }
+  .model-catalog-row { grid-template-columns: 1fr; }
+  .model-protocol-name { padding: 4px 12px 6px; white-space: normal; overflow-wrap: anywhere; }
+}
+@media (max-width: 620px) {
+  .codex-settings { grid-template-columns: 1fr; gap: 20px; }
+  .settings-nav { position: static; overflow-x: auto; }
+  .nav-list { flex-direction: row; min-width: max-content; }
+  .nav-item { width: auto; min-height: 44px; }
+  .settings-content { padding: 0; }
+  .add-provider-grid { grid-template-columns: 1fr; }
+  .model-provider-card { padding-left: 16px; }
+  .model-provider-actions { gap: 6px; }
+  .model-provider-actions .model-outline-button { padding: 0 14px; }
+  .model-editor-card { padding: 18px 16px; }
+  .model-catalog-head,
+  .model-editor-footer { align-items: flex-start; flex-direction: column; }
+  .catalog-actions { justify-content: flex-start; }
+  .model-footer-actions { width: 100%; margin-left: 0; justify-content: flex-end; }
+  .model-save-hint { text-align: left; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .disclosure-arrow,
+  .model-outline-button,
+  .model-save-button,
+  .add-provider-button { transition: none; }
+}
 </style>

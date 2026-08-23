@@ -29,7 +29,8 @@ def start_review(db: Session, interview: Interview) -> InterviewReview:
     ).update({"is_latest": False})
 
     task = agent_service.create_task(
-        db, interview.user_id, "INTERVIEW_REVIEW", interview_id=interview.id
+        db, interview.user_id, "INTERVIEW_REVIEW", initial_status="QUEUED",
+        interview_id=interview.id
     )
     review = InterviewReview(
         interview_id=interview.id,

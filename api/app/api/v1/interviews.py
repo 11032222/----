@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.models.company import Company
+from app.models.application import Application
 from app.models.interview import (
     Interview,
     InterviewEvent,
@@ -15,6 +16,7 @@ from app.models.interview import (
 )
 from app.models.job import Job
 from app.models.user import User
+from app.models.user_job import UserJob
 from app.schemas.interview import (
     InterviewIn,
     InterviewOut,
@@ -55,6 +57,29 @@ def _to_out(item: Interview, db: Session) -> InterviewOut:
         .all()
     )
     return out
+
+
+def _validate_links(db: Session, data: InterviewIn, user_id: int) -> None:
+    """校验面试关联的投递归属，避免借助他人的 application_id 串数据。"""
+    if data.application_id is not None:
+        application = db.get(Application, data.application_id)
+        if application is None or application.user_id != user_id:
+            raise HTTPException(status_code=404, detail="投递记录不存在")
+    if data.job_id is not None:
+        visible_job = (
+            db.query(Job)
+            .join(UserJob, UserJob.job_id == Job.id)
+            .filter(
+                Job.id == data.job_id,
+                UserJob.user_id == user_id,
+                UserJob.is_active.is_(True),
+            )
+            .first()
+        )
+        if visible_job is None:
+            raise HTTPException(status_code=404, detail="岗位不存在")
+    if data.company_id is not None and db.get(Company, data.company_id) is None:
+        raise HTTPException(status_code=404, detail="公司不存在")
 
 
 @router.get("", response_model=list[InterviewOut])
@@ -100,6 +125,7 @@ def create_interview(
     current_user: User = Depends(get_current_user),
 ):
     """新建面试。状态固定为 SCHEDULED，并写入审计链起点事件。"""
+    _validate_links(db, data, current_user.id)
     item = interview_service.create(db, current_user.id, data.model_dump())
     return _to_out(item, db)
 
@@ -113,6 +139,7 @@ def update_interview(
 ):
     """编辑面试字段。不含状态——状态请调用 /status 接口。"""
     item = _get_owned(db, interview_id, current_user.id)
+    _validate_links(db, data, current_user.id)
     for field, value in data.model_dump(exclude_unset=True).items():
         setattr(item, field, value)
     db.commit()
