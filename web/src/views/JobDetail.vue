@@ -57,6 +57,24 @@
             show-icon
             title="该岗位已创建投递记录，可前往「投递看板」查看状态和邮件发送情况。"
           />
+          <el-alert
+            v-if="platformApplyStatus?.status === 'WAITING_USER'"
+            type="warning"
+            :closable="false"
+            show-icon
+            title="自动投递需要你处理"
+            :description="`${platformApplyStatus.waiting_reason || '请检查弹出的招聘平台页面'}；处理完成后，请到投递看板点击“继续自动投递”。`"
+            style="margin-top: 12px"
+          />
+          <el-alert
+            v-else-if="platformApplyStatus?.status === 'FAILED'"
+            type="error"
+            :closable="false"
+            show-icon
+            title="自动投递未完成"
+            :description="platformApplyStatus.error_message || platformApplyStatus.note || '请到投递看板查看失败原因。'"
+            style="margin-top: 12px"
+          />
         </section>
 
         <section class="panel">
@@ -200,12 +218,12 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowLeft, DataAnalysis, Link, OfficeBuilding, Promotion, Star } from '@element-plus/icons-vue'
 import {
-  addFavorite, createApplication, getCompany, getJob, getResumes, matchJob, removeFavorite, researchCompany, submitApplication, submitPlatformApplication,
+  addFavorite, createApplication, getApplication, getCompany, getJob, getResumes, matchJob, removeFavorite, researchCompany, submitApplication, submitPlatformApplication,
 } from '@/api'
 
 const route = useRoute()
@@ -226,6 +244,8 @@ const applyDialogVisible = ref(false)
 const applyResumeId = ref(null)
 const applyNote = ref('')
 const applyMode = ref('email')
+const platformApplyStatus = ref(null)
+let platformApplyTimer = null
 const supportsPlatformApply = computed(() => ['zhipin', 'zhaopin'].includes(job.value?.source))
 const platformLabel = computed(() => ({
   zhipin: 'BOSS 直聘', zhaopin: '智联招聘',
@@ -334,6 +354,7 @@ async function confirmApply() {
       await submitPlatformApplication(app.id, job.value.source === 'zhipin'
         ? { message: applyNote.value || undefined }
         : {})
+      watchPlatformApplication(app.id)
     } else {
       await submitApplication(app.id)
     }
@@ -347,11 +368,48 @@ async function confirmApply() {
   }
 }
 
+function stopPlatformApplicationWatch() {
+  if (platformApplyTimer) window.clearInterval(platformApplyTimer)
+  platformApplyTimer = null
+}
+
+function watchPlatformApplication(applicationId) {
+  stopPlatformApplicationWatch()
+  platformApplyStatus.value = { status: 'SUBMITTING' }
+  let attempts = 0
+  let checking = false
+  platformApplyTimer = window.setInterval(async () => {
+    if (checking || attempts >= 80) {
+      if (attempts >= 80) stopPlatformApplicationWatch()
+      return
+    }
+    checking = true
+    attempts += 1
+    try {
+      const current = await getApplication(applicationId)
+      platformApplyStatus.value = current
+      if (['WAITING_USER', 'FAILED', 'SUBMITTED'].includes(current.status)) {
+        stopPlatformApplicationWatch()
+        if (current.status === 'WAITING_USER') {
+          ElMessage.warning(`平台自动投递需要处理：${current.waiting_reason || current.note || '请检查招聘平台页面'}`)
+        } else if (current.status === 'SUBMITTED') {
+          ElMessage.success('平台投递已完成，简历已提交')
+        }
+      }
+    } catch {
+      // 后台任务尚未完成时忽略一次轮询错误，避免打断投递流程。
+    } finally {
+      checking = false
+    }
+  }, 1500)
+}
+
 function openSource() {
   if (job.value.source_url) window.open(job.value.source_url, '_blank')
 }
 
 onMounted(load)
+onBeforeUnmount(stopPlatformApplicationWatch)
 </script>
 
 <style scoped>

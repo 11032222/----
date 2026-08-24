@@ -61,10 +61,20 @@ class _FakeCDP:
 
 class _FakeZhaopinCDP(_FakeCDP):
     states = []
+    input_events = []
+
+    async def send(self, method, *args, **kwargs):
+        if method == "Input.dispatchMouseEvent":
+            type(self).input_events.append(args[0] if args else kwargs)
+        return await super().send(method, *args, **kwargs)
 
     async def eval_js(self, script, _sid):
         if "const action = actions.find" in script:
-            return json.dumps({"state": self.states.pop(0)})
+            state = self.states.pop(0)
+            return json.dumps({"state": state, "click": {"x": 100, "y": 80}})
+        if "const confirm = Array.from" in script:
+            state = self.states.pop(0)
+            return json.dumps({"state": state, "click": {"x": 100, "y": 80}})
         return json.dumps({"state": self.states.pop(0)})
 
 
@@ -149,12 +159,17 @@ def test_simulated_zhaopin_submit_success_with_default_resume_confirmation():
     import app.collectors.zhipin_cdp as cdp_module
 
     _FakeZhaopinCDP.states = ["CLICKED", "CONFIRM_CLICKED", "SUBMITTED"]
+    _FakeZhaopinCDP.input_events = []
     _FakeZhaopinCDP.closed_target = False
     with patch.object(cdp_module, "CDP", _FakeZhaopinCDP), patch.object(
         cdp_module, "get_debug_port", lambda: 9222
     ), patch.object(application_agent.asyncio, "sleep", return_value=None):
         asyncio.run(application_agent._submit_zhaopin_page("https://example.test/job"))
     assert _FakeZhaopinCDP.closed_target is True
+    assert [event["type"] for event in _FakeZhaopinCDP.input_events] == [
+        "mouseMoved", "mousePressed", "mouseReleased",
+        "mouseMoved", "mousePressed", "mouseReleased",
+    ]
 
 
 def test_simulated_zhaopin_submit_pauses_when_resume_selection_is_required():

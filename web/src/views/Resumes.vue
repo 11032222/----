@@ -147,7 +147,7 @@
           <el-form-item label="期望城市">
             <el-select v-model="pref.cities" multiple filterable allow-create default-first-option style="width: 100%" placeholder="如 上海" />
           </el-form-item>
-          <el-form-item label="薪资范围 (元/月)">
+          <el-form-item label="薪资范围 (元/月)" :error="salaryRangeError">
             <div class="salary-range">
               <el-input-number v-model="pref.salary_min" :min="0" :step="1000" controls-position="right" style="flex: 1" />
               <span class="range-sep">~</span>
@@ -376,6 +376,12 @@ const consistencyWarning = computed(() => {
   return ''
 })
 
+const salaryRangeError = computed(() => {
+  if (pref.salary_min == null || pref.salary_max == null) return ''
+  if (pref.salary_min >= pref.salary_max) return '最高薪资必须高于最低薪资'
+  return ''
+})
+
 const scoreColor = computed(() => {
   const s = suggestions.value?.suggestions?.match_score || 0
   if (s >= 80) return '#16a34a'
@@ -580,10 +586,18 @@ async function handleSyncPref() {
 }
 
 async function handleSavePref() {
+  if (salaryRangeError.value) {
+    ElMessage.error(salaryRangeError.value)
+    return
+  }
   savingPref.value = true
   try {
     await savePreference({ ...pref })
     ElMessage.success('求职偏好已保存')
+  } catch (e) {
+    const detail = e?.response?.data?.detail
+    const message = Array.isArray(detail) ? detail[0]?.msg : detail
+    ElMessage.error(message || '求职偏好保存失败')
   } finally {
     savingPref.value = false
   }

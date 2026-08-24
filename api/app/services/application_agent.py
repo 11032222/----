@@ -211,17 +211,22 @@ def _zhaopin_page_script() -> str:
     '.zppp-panel-login-normal', '.zppp-container-login']
     .some((s) => visible(document.querySelector(s)));
   if (login) return JSON.stringify({state: 'WAITING_USER', reason: '请先在调试浏览器登录智联招聘'});
-
-  const actions = Array.from(document.querySelectorAll('button,a,[role="button"]')).filter(visible);
+  const actions = Array.from(document.querySelectorAll(
+    'button,a,[role="button"],[class*="btn"],[class*="apply"],[class*="投递"]'
+  )).filter(visible);
   const applied = actions.find((el) => /^(已投递|投递成功)$/.test(text(el)));
   if (applied) return JSON.stringify({state: 'SUBMITTED', reason: '该岗位在智联招聘已投递'});
   if (/职位已关闭|停止招聘|职位已下线|职位已失效|暂停招聘/.test(body))
     return JSON.stringify({state: 'NO_ACTION', reason: '智联招聘岗位已关闭或停止招聘'});
 
-  const action = actions.find((el) => /^(立即投递|投递职位)$/.test(text(el)) && !el.disabled);
-  if (!action) return JSON.stringify({state: 'NO_ACTION', reason: '未找到智联招聘投递按钮'});
-  action.click();
-  return JSON.stringify({state: 'CLICKED'});
+  const action = actions.find((el) => /^(立即投递|投递职位|申请职位)$/.test(text(el))
+    && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
+  if (!action) return JSON.stringify({state: 'PENDING'});
+  const rect = action.getBoundingClientRect();
+  return JSON.stringify({
+    state: 'CLICKED',
+    click: {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2},
+  });
 })()
 """
 
@@ -300,7 +305,15 @@ def _zhaopin_result_script() -> str:
     .some((s) => visible(document.querySelector(s)));
   if (login) return JSON.stringify({state: 'WAITING_USER', reason: '请先在调试浏览器登录智联招聘'});
 
-  const actions = Array.from(document.querySelectorAll('button,a,[role="button"]')).filter(visible);
+  const appPrompt = Array.from(document.querySelectorAll(
+    '[role="dialog"],[class*="modal"],[class*="dialog"],[class*="popup"],[class*="layer"]'
+  )).filter(visible).map(text).join(' ');
+  if (/下载智联APP|下载APP|请使用APP|扫码投递|二维码/.test(appPrompt))
+    return JSON.stringify({state: 'WAITING_USER', reason: '智联网页端提示需要使用 APP 或扫码投递，当前页面无法继续自动提交'});
+
+  const actions = Array.from(document.querySelectorAll(
+    'button,a,[role="button"],[class*="btn"],[class*="apply"],[class*="投递"]'
+  )).filter(visible);
   if (actions.some((el) => /^(已投递|投递成功)$/.test(text(el))))
     return JSON.stringify({state: 'SUBMITTED'});
   const notices = Array.from(document.querySelectorAll(
@@ -310,7 +323,7 @@ def _zhaopin_result_script() -> str:
     return JSON.stringify({state: 'SUBMITTED'});
 
   const containers = Array.from(document.querySelectorAll(
-    '[role="dialog"],[class*="modal"],[class*="dialog"],[class*="popup"],[class*="popper"],[class*="layer"]'
+    '[role="dialog"],[class*="modal"],[class*="dialog"],[class*="popup"],[class*="popper"],[class*="layer"],[class*="resume"]'
   )).filter(visible);
   const resumeContainer = containers.find((el) => /简历|投递/.test(text(el)));
   if (resumeContainer) {
@@ -323,19 +336,100 @@ def _zhaopin_result_script() -> str:
     const selected = choices.filter((el) => el.checked || el.getAttribute('aria-checked') === 'true');
     if (choices.length > 1 && !selected.length)
       return JSON.stringify({state: 'WAITING_USER', reason: '请在智联招聘选择要使用的站内简历'});
-    const confirm = Array.from(resumeContainer.querySelectorAll('button,a,[role="button"]'))
+    const confirm = Array.from(resumeContainer.querySelectorAll(
+      'button,a,[role="button"],[class*="btn"],[class*="apply"],[class*="投递"]'
+    ))
       .filter(visible)
-      .find((el) => /^(确认投递|立即投递|确认|确定)$/.test(text(el)) && !el.disabled
+      .find((el) => /^(投递简历|确认投递|立即投递|提交简历|发送简历|确认|确定)$/.test(text(el)) && !el.disabled
         && el.getAttribute('aria-disabled') !== 'true');
     if (confirm) {
-      confirm.click();
-      return JSON.stringify({state: 'CONFIRM_CLICKED'});
+      const rect = confirm.getBoundingClientRect();
+      return JSON.stringify({
+        state: 'CONFIRM_CLICKED',
+        click: {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2},
+      });
     }
     return JSON.stringify({state: 'WAITING_USER', reason: '请在智联招聘确认站内简历并完成投递'});
   }
-  return JSON.stringify({state: 'WAITING_USER', reason: '智联招聘未返回明确的投递结果，请在浏览器中确认'});
+  return JSON.stringify({state: 'PENDING'});
 })()
 """
+
+
+async def _poll_zhaopin_result(cdp, sid, *, timeout: float = 12.0) -> dict:
+    """轮询智联投递结果，给前端渲染和弹层打开留出时间。"""
+    deadline = asyncio.get_running_loop().time() + timeout
+    confirm_clicked = False
+    while asyncio.get_running_loop().time() < deadline:
+        raw = await cdp.eval_js(_zhaopin_result_script(), sid)
+        try:
+            result = json.loads(raw or "{}")
+        except json.JSONDecodeError as exc:
+            raise ApplicationAgentError("智联投递结果无法识别。") from exc
+        state = result.get("state") or "PENDING"
+        if state == "SUBMITTED":
+            return result
+        if state == "WAITING_USER":
+            raise UserInterventionRequired(result.get("reason") or "请在智联招聘完成投递确认")
+        if state == "CONFIRM_CLICKED":
+            if not confirm_clicked:
+                await _trusted_cdp_click(cdp, sid, result.get("click"))
+                confirm_clicked = True
+        await asyncio.sleep(0.5)
+
+    if confirm_clicked:
+        raise UserInterventionRequired("智联已点击确认投递，但页面未返回成功状态，请在浏览器核对投递结果")
+    raise UserInterventionRequired(
+        "智联职位详情已打开，但未出现投递结果或简历确认窗口，请在浏览器中检查“立即投递”按钮"
+    )
+
+
+async def _poll_zhaopin_entry(cdp, sid, *, timeout: float = 15.0) -> dict:
+    """等待智联详情页完成渲染并出现投递入口。"""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        raw = await cdp.eval_js(_zhaopin_page_script(), sid)
+        try:
+            state = json.loads(raw or "{}")
+        except json.JSONDecodeError as exc:
+            raise ApplicationAgentError("智联页面返回了无法识别的状态。") from exc
+        name = state.get("state") or "PENDING"
+        if name == "CLICKED":
+            await _trusted_cdp_click(cdp, sid, state.get("click"))
+            return state
+        if name == "SUBMITTED":
+            return state
+        if name == "WAITING_USER":
+            raise UserInterventionRequired(state.get("reason") or "请处理智联招聘页面")
+        if name == "NO_ACTION":
+            raise ApplicationAgentError(state.get("reason") or "智联岗位当前不可投递")
+        await asyncio.sleep(0.5)
+    raise UserInterventionRequired(
+        "智联职位详情已打开，但未检测到“立即投递”入口；请确认已登录并检查页面后再继续"
+    )
+
+
+async def _trusted_cdp_click(cdp, sid, point: dict | None) -> None:
+    """用 CDP 鼠标事件触发平台按钮，避免页面忽略 HTMLElement.click()。"""
+    if not point:
+        # 模拟 CDP 在单元测试中不提供坐标；真实页面必须返回坐标。
+        return
+    try:
+        x = float(point["x"])
+        y = float(point["y"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ApplicationAgentError("智联投递按钮坐标无效，请在浏览器中手动检查。") from exc
+    await cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y}, sid)
+    await cdp.send(
+        "Input.dispatchMouseEvent",
+        {"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1},
+        sid,
+    )
+    await cdp.send(
+        "Input.dispatchMouseEvent",
+        {"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1},
+        sid,
+    )
 
 
 async def _submit_zhaopin_page(url: str) -> None:
@@ -356,42 +450,16 @@ async def _submit_zhaopin_page(url: str) -> None:
         ready = await cdp.wait_eval(
             "document.body && document.body.innerText && document.body.innerText.length > 100",
             sid,
-            timeout=15,
+            timeout=20,
             interval=0.3,
         )
         if not ready:
             raise ApplicationAgentError("智联岗位详情页未加载完成，请检查岗位链接或网络状态。")
-        raw = await cdp.eval_js(_zhaopin_page_script(), sid)
-        try:
-            state = json.loads(raw or "{}")
-        except json.JSONDecodeError as exc:
-            raise ApplicationAgentError("智联页面返回了无法识别的状态。") from exc
-        if state.get("state") == "WAITING_USER":
-            raise UserInterventionRequired(state.get("reason") or "请处理智联招聘页面")
-        if state.get("state") == "NO_ACTION":
-            raise ApplicationAgentError(state.get("reason") or "未找到智联招聘投递入口")
+        state = await _poll_zhaopin_entry(cdp, sid)
         if state.get("state") == "SUBMITTED":
             return
-        if state.get("state") != "CLICKED":
-            raise ApplicationAgentError("智联招聘投递入口状态异常，请到浏览器检查。")
 
-        await asyncio.sleep(1.2)
-        raw = await cdp.eval_js(_zhaopin_result_script(), sid)
-        try:
-            result = json.loads(raw or "{}")
-        except json.JSONDecodeError as exc:
-            raise ApplicationAgentError("智联投递结果无法识别。") from exc
-        if result.get("state") == "CONFIRM_CLICKED":
-            await asyncio.sleep(1.2)
-            raw = await cdp.eval_js(_zhaopin_result_script(), sid)
-            try:
-                result = json.loads(raw or "{}")
-            except json.JSONDecodeError as exc:
-                raise ApplicationAgentError("智联确认投递结果无法识别。") from exc
-        if result.get("state") == "WAITING_USER":
-            raise UserInterventionRequired(result.get("reason") or "请在智联招聘完成投递确认")
-        if result.get("state") != "SUBMITTED":
-            raise ApplicationAgentError("未确认智联招聘投递成功，请到浏览器检查。")
+        await _poll_zhaopin_result(cdp, sid)
     except UserInterventionRequired:
         keep_open = True
         raise
