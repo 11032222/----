@@ -121,8 +121,13 @@
                 </div>
                 <p>{{ item.contact_message }}</p>
               </div>
+              <div v-if="item.platform === 'zhipin'" class="batch-delivery-note">
+                <b>BOSS：沟通消息 + 站内简历</b>
+                <span>发送沟通文案后，会继续点击会话窗口的“发简历”；如账号未配置站内简历，批次会暂停。</span>
+              </div>
               <div v-else-if="item.message_source === 'NOT_APPLICABLE'" class="batch-delivery-note">
-                使用智联招聘站内在线简历投递，不发送首条沟通文案。
+                <b>智联：站内在线简历</b>
+                <span>执行时复用调试 Chrome 中已登录的智联账号；如需选择简历或完善资料，批次会暂停。</span>
               </div>
             </div>
           </div>
@@ -149,7 +154,7 @@
         type="warning"
         :closable="false"
         show-icon
-        title="这会执行真实投递：BOSS 发送确认后的沟通文案，智联使用站内在线简历。遇到验证会暂停。"
+        title="这会执行真实投递：BOSS 会发送沟通文案并继续发送站内简历，智联使用站内在线简历。遇到验证会暂停。"
         class="rules-alert"
       />
 
@@ -164,7 +169,7 @@
                 :value="resume.id"
               />
             </el-select>
-            <div class="field-help">用于 JobFlow 匹配与记录；智联实际使用账号中的站内在线简历。</div>
+            <div class="field-help">用于 JobFlow 匹配与记录；BOSS 和智联实际发送的是各自账号中配置的站内简历。</div>
           </el-form-item>
           <el-form-item label="最低匹配分">
             <el-input-number
@@ -225,7 +230,7 @@
           <div>
             <b>执行预览</b>
             <span v-if="preview && !previewDirty">
-              {{ preview.selected_count }} 个将投递 · AI 文案 {{ aiMessageCount }} 条 · 降级 {{ fallbackMessageCount }} 条 · 智联简历 {{ directApplyCount }} 个 · 约 {{ estimatedTime }}
+              {{ preview.selected_count }} 个将投递 · AI 文案 {{ aiMessageCount }} 条 · 降级 {{ fallbackMessageCount }} 条 · 站内简历 {{ preview.selected_count }} 份 · 约 {{ estimatedTime }}
             </span>
             <span v-else-if="previewing || previewRefreshPending">正在根据新规则更新岗位预览…</span>
           </div>
@@ -412,9 +417,6 @@ const fallbackMessageCount = computed(() =>
   (preview.value?.items || []).filter((item) =>
     !['AI', 'NOT_APPLICABLE'].includes(item.message_source),
   ).length,
-)
-const directApplyCount = computed(() =>
-  (preview.value?.items || []).filter((item) => item.message_source === 'NOT_APPLICABLE').length,
 )
 const messagesValid = computed(() => (preview.value?.items || []).every((item) => {
   if (item.message_source === 'NOT_APPLICABLE') return true
@@ -904,6 +906,10 @@ onBeforeUnmount(() => {
   grid-column: 1 / -1;
   padding: 9px 11px;
 }
+.batch-delivery-note b,
+.batch-delivery-note span { display: block; }
+.batch-delivery-note b { color: var(--jf-ink); font-size: 12px; }
+.batch-delivery-note span { margin-top: 2px; font-size: 11px; }
 
 .zhaopin-resume-note {
   display: flex;

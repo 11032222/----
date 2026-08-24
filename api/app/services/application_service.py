@@ -18,7 +18,8 @@ logger = logging.getLogger(__name__)
 # 状态机：允许的转移
 TRANSITIONS: dict[str, set[str]] = {
     "PENDING": {"SUBMITTING", "CLOSED"},
-    "SUBMITTING": {"SUBMITTED", "FAILED", "CLOSED"},
+    "SUBMITTING": {"WAITING_USER", "SUBMITTED", "FAILED", "CLOSED"},
+    "WAITING_USER": {"SUBMITTING", "FAILED", "CLOSED"},
     "SUBMITTED": {"WAITING", "TEST", "INTERVIEW", "OFFER", "REJECTED", "CLOSED"},
     "WAITING": {"TEST", "INTERVIEW", "OFFER", "REJECTED", "CLOSED"},
     "TEST": {"INTERVIEW", "OFFER", "REJECTED", "CLOSED"},
@@ -46,6 +47,10 @@ def transition(
         raise ValueError(f"状态不允许从 {app.status} 流转到 {new_status}")
     old = app.status
     app.status = new_status
+    if new_status != "WAITING_USER":
+        app.waiting_reason = None
+    if new_status != "FAILED":
+        app.error_message = None
     app.updated_at = datetime.now()
     db.add(
         ApplicationEvent(
@@ -184,6 +189,7 @@ def submit_application_by_email(app_id: int, task_id: int | None = None) -> None
         ok, message_id, error = email_service.send(to_addr, subject, body, attachments)
 
         if ok:
+            app.error_message = None
             app.email_to = to_addr
             app.email_message_id = message_id
             app.sent_at = datetime.now()
@@ -196,6 +202,7 @@ def submit_application_by_email(app_id: int, task_id: int | None = None) -> None
                     agent_service.set_status(db, task, "SUCCESS", progress=100, message="投递完成")
         else:
             error_text = str(error or "邮件发送失败")
+            app.error_message = error_text[:500]
             app.note = f"邮件发送失败: {error_text}"
             transition(
                 db,
@@ -216,6 +223,7 @@ def submit_application_by_email(app_id: int, task_id: int | None = None) -> None
         failed = db.get(Application, app_id)
         if failed and failed.status == "SUBMITTING":
             failed.status = "FAILED"
+            failed.error_message = str(exc)[:500]
             failed.note = f"投递任务异常: {str(exc)[:300]}"
             db.commit()
         if task_id:

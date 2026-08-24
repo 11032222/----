@@ -18,6 +18,7 @@ from app.core.database import Base
 APPLICATION_STATUSES = [
     "PENDING",       # 待投递
     "SUBMITTING",    # 投递中
+    "WAITING_USER",  # 等待人工处理（登录/验证码/页面确认）
     "SUBMITTED",     # 已投递
     "FAILED",        # 投递失败
     "WAITING",       # 待反馈
@@ -46,6 +47,8 @@ class Application(Base):
     email_message_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    waiting_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     agent_task_id: Mapped[int | None] = mapped_column(ForeignKey("agent_tasks.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(

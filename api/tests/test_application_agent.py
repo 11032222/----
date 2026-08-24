@@ -10,7 +10,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.api.v1.applications import submit_platform_application
 from app.core.database import Base
-from app.models import Application, Job, User, UserJob
+from app.models import Application, ApplicationEvent, Job, User, UserJob
 from app.models.agent_task import AgentTask
 from app.schemas.application import PlatformSubmitRequest
 from app.services import application_agent
@@ -45,6 +45,10 @@ class _FakeCDP:
         return True
 
     async def eval_js(self, script, _sid):
+        if "RESUME_CONFIRM_CLICKED" in script:
+            return json.dumps({"state": "RESUME_SENT"})
+        if "RESUME_CLICKED" in script:
+            return json.dumps({"state": "RESUME_CLICKED"})
         if "const action" in script:
             if self.state == "waiting":
                 return json.dumps({"state": "WAITING_USER", "reason": "请完成验证码"})
@@ -72,6 +76,27 @@ def test_simulated_platform_submit_success():
     with patch.object(cdp_module, "CDP", _FakeCDP), patch.object(cdp_module, "get_debug_port", lambda: 9222):
         asyncio.run(application_agent._submit_zhipin_page("https://example.test/job", "您好"))
     assert _FakeCDP.closed_target is True
+
+
+def test_zhipin_submit_requires_resume_after_contact_message():
+    """BOSS 沟通消息成功但找不到发送简历入口时必须暂停，不能误报成功。"""
+    import app.collectors.zhipin_cdp as cdp_module
+
+    class _ResumeMissingCDP(_FakeCDP):
+        async def eval_js(self, script, _sid):
+            if "RESUME_CLICKED" in script:
+                return json.dumps({"state": "WAITING_USER", "reason": "请点击发送简历"})
+            return await super().eval_js(script, _sid)
+
+    with patch.object(cdp_module, "CDP", _ResumeMissingCDP), patch.object(
+        cdp_module, "get_debug_port", lambda: 9222
+    ), patch.object(application_agent.asyncio, "sleep", return_value=None):
+        try:
+            asyncio.run(application_agent._submit_zhipin_page("https://example.test/job", "您好"))
+        except application_agent.UserInterventionRequired as exc:
+            assert "发送简历" in str(exc)
+        else:
+            raise AssertionError("BOSS 没有发送简历时应等待人工处理")
 
 
 def test_simulated_platform_submit_waits_for_user():
@@ -215,6 +240,7 @@ def test_zhaopin_background_agent_dispatches_and_marks_submitted():
     finally:
         session.close()
 
+
     dispatched = []
 
     def fake_run_async(coro):
@@ -235,5 +261,71 @@ def test_zhaopin_background_agent_dispatches_and_marks_submitted():
         assert item.platform == "zhaopin"
         assert item.note == "智联招聘已投递在线简历"
         assert task.status == "SUCCESS"
+    finally:
+        session.close()
+
+
+def test_platform_agent_persists_waiting_user_status_and_reason():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    session = factory()
+    try:
+        user = User(username="waiting-user-test", password_hash="x")
+        session.add(user)
+        session.flush()
+        job = Job(
+            title="需要人工验证的岗位",
+            source="zhipin",
+            source_job_id="waiting-job",
+            source_url="https://www.zhipin.com/job_detail/waiting-job.html",
+        )
+        session.add(job)
+        session.flush()
+        task = AgentTask(user_id=user.id, task_type="JOB_APPLY", status="QUEUED")
+        session.add(task)
+        session.flush()
+        application = Application(
+            user_id=user.id,
+            job_id=job.id,
+            status="PENDING",
+            agent_task_id=task.id,
+            channel="PLATFORM",
+            platform="zhipin",
+        )
+        session.add(application)
+        session.commit()
+        application_id, task_id = application.id, task.id
+    finally:
+        session.close()
+
+    reason = "请在浏览器中完成验证码"
+
+    def raise_waiting(_coro):
+        _coro.close()
+        raise application_agent.UserInterventionRequired(reason)
+
+    with patch("app.core.database.SessionLocal", factory), patch.object(
+        application_agent, "_run_async", side_effect=raise_waiting
+    ):
+        application_agent.submit_platform_application(application_id, task_id, "您好")
+
+    session = factory()
+    try:
+        application = session.get(Application, application_id)
+        task = session.get(AgentTask, task_id)
+        assert application.status == "WAITING_USER"
+        assert application.waiting_reason == reason
+        assert task.status == "WAITING_USER"
+        assert task.user_message == reason
+        event = (
+            session.query(ApplicationEvent)
+            .filter(ApplicationEvent.application_id == application_id)
+            .order_by(ApplicationEvent.id.desc())
+            .first()
+        )
+        assert event is not None
+        assert event.to_status == "WAITING_USER"
+        assert reason in (event.comment or "")
     finally:
         session.close()

@@ -411,6 +411,13 @@ def ensure_schema() -> None:
     _add_columns_if_missing("jobs", {"job_source_id": "INTEGER"})
     _migrate_user_jobs()
     _add_columns_if_missing("resumes", {"is_active": "BOOLEAN DEFAULT 0"})
+    _add_columns_if_missing(
+        "applications",
+        {
+            "waiting_reason": "TEXT",
+            "error_message": "TEXT",
+        },
+    )
     _migrate_auto_apply_columns()
     _add_columns_if_missing(
         "companies",

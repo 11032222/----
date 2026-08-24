@@ -49,6 +49,10 @@ def set_status(
         task.finished_at = datetime.now()
     if error:
         task.error_message = error
+    if status == "WAITING_USER":
+        task.user_message = message
+    elif status in ("QUEUED", "RUNNING", "SUCCESS", "FAILED"):
+        task.user_message = None
     if message:
         db.add(AgentLog(task_id=task.id, level="INFO", message=message))
     db.commit()

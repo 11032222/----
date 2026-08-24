@@ -99,7 +99,8 @@ def _mark_submit_result(factory, app_id, task_id, status, error=None):
             task.status = "SUCCESS"
             task.progress = 100
         elif status == "WAITING_USER":
-            app.status = "SUBMITTING"
+            app.status = "WAITING_USER"
+            app.waiting_reason = "请完成验证码"
             app.note = "等待人工接管：请完成验证码"
             task.status = "WAITING_USER"
             task.user_message = "请完成验证码"

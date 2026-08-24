@@ -1,7 +1,7 @@
 """平台自动投递 Agent。
 
 复用项目启动的已登录 CDP Chrome，根据岗位来源分派到平台适配逻辑。BOSS 直聘
-发送首条沟通文案；智联招聘使用用户在站内配置的在线简历。页面出现登录、验证码、
+发送首条沟通文案并发送站内简历；智联招聘使用用户在站内配置的在线简历。页面出现登录、验证码、
 需要选择简历或未知状态时不会盲点，而是把 AgentTask 置为 WAITING_USER。
 """
 from __future__ import annotations
@@ -39,6 +39,11 @@ def platform_name(platform: str | None) -> str:
 
 def platform_sends_contact_message(platform: str | None) -> bool:
     return platform == "zhipin"
+
+
+def platform_sends_resume(platform: str | None) -> bool:
+    """平台投递是否需要在站内发送简历。"""
+    return platform in SUPPORTED_PLATFORM_APPLY
 
 
 def build_contact_message(app: Application | None, job: Job, profile=None) -> str:
@@ -144,6 +149,38 @@ async def _submit_zhipin_page(url: str, message: str) -> None:
             raise UserInterventionRequired(result.get("reason") or "请人工确认沟通内容")
         if result.get("state") != "SUBMITTED":
             raise ApplicationAgentError("未确认消息已发送，请到浏览器检查。")
+
+        # BOSS 首条沟通不会自动附带简历，发送消息后必须再走一次站内简历入口。
+        await asyncio.sleep(0.7)
+        raw = await cdp.eval_js(_zhipin_resume_script(), sid)
+        try:
+            resume_result = json.loads(raw or "{}")
+        except json.JSONDecodeError as exc:
+            raise ApplicationAgentError("BOSS 简历发送状态无法识别。") from exc
+        if resume_result.get("state") == "WAITING_USER":
+            raise UserInterventionRequired(resume_result.get("reason") or "请在 BOSS 会话窗口发送简历")
+        if resume_result.get("state") == "RESUME_SENT":
+            return
+        if resume_result.get("state") != "RESUME_CLICKED":
+            raise ApplicationAgentError("未找到 BOSS 的发送简历入口，请到浏览器检查。")
+
+        await asyncio.sleep(0.7)
+        raw = await cdp.eval_js(_zhipin_resume_confirm_script(), sid)
+        try:
+            resume_result = json.loads(raw or "{}")
+        except json.JSONDecodeError as exc:
+            raise ApplicationAgentError("BOSS 简历确认状态无法识别。") from exc
+        if resume_result.get("state") == "RESUME_CONFIRM_CLICKED":
+            await asyncio.sleep(0.7)
+            raw = await cdp.eval_js(_zhipin_resume_confirm_script(), sid)
+            try:
+                resume_result = json.loads(raw or "{}")
+            except json.JSONDecodeError as exc:
+                raise ApplicationAgentError("BOSS 简历发送结果无法识别。") from exc
+        if resume_result.get("state") == "WAITING_USER":
+            raise UserInterventionRequired(resume_result.get("reason") or "请在 BOSS 会话窗口完成简历发送")
+        if resume_result.get("state") != "RESUME_SENT":
+            raise ApplicationAgentError("未确认 BOSS 简历已发送，请到浏览器检查。")
     except UserInterventionRequired:
         # 留下页面给用户处理验证码/登录；只关闭 CDP 连接，不关闭浏览器标签。
         keep_open = True
@@ -185,6 +222,63 @@ def _zhaopin_page_script() -> str:
   if (!action) return JSON.stringify({state: 'NO_ACTION', reason: '未找到智联招聘投递按钮'});
   action.click();
   return JSON.stringify({state: 'CLICKED'});
+})()
+"""
+
+
+def _zhipin_resume_script() -> str:
+    """在 BOSS 会话窗口中发送账号的站内简历。"""
+    return r"""
+(() => {
+  const text = (el) => (el?.innerText || el?.textContent || '').replace(/\s+/g, ' ').trim();
+  const visible = (el) => !!el && !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const body = text(document.body);
+  if (/简历已发送|已发送简历|简历发送成功|附件已发送/.test(body))
+    return JSON.stringify({state: 'RESUME_SENT'});
+  const containers = Array.from(document.querySelectorAll(
+    '.dialog-container,[role="dialog"],[class*="dialog"],[class*="chat"],[class*="conversation"]'
+  )).filter(visible);
+  const root = containers[containers.length - 1] || document;
+  const action = Array.from(root.querySelectorAll('button,a,[role="button"],[class*="btn"]'))
+    .filter(visible)
+    .find((el) => {
+      const value = text(el);
+      return /发送简历|发简历|投递简历|附件简历|在线简历/.test(value)
+        && !/查看简历|我的简历|简历管理/.test(value)
+        && !el.disabled && el.getAttribute('aria-disabled') !== 'true';
+    });
+  if (!action) return JSON.stringify({state: 'WAITING_USER', reason: '沟通已发送，请在 BOSS 会话窗口点击“发简历”'});
+  action.click();
+  return JSON.stringify({state: 'RESUME_CLICKED'});
+})()
+"""
+
+
+def _zhipin_resume_confirm_script() -> str:
+    """确认 BOSS 点击发送简历后的弹层或提示。"""
+    return r"""
+(() => {
+  const text = (el) => (el?.innerText || el?.textContent || '').replace(/\s+/g, ' ').trim();
+  const visible = (el) => !!el && !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const body = text(document.body);
+  if (/简历已发送|已发送简历|简历发送成功|附件已发送/.test(body))
+    return JSON.stringify({state: 'RESUME_SENT'});
+  const captcha = ['.geetest_panel', '.geetest_holder', '.verify-wrap', '.security-auth', '.slide-verify']
+    .some((s) => visible(document.querySelector(s))) || /滑动验证|安全验证|图形验证码/.test(body);
+  if (captcha) return JSON.stringify({state: 'WAITING_USER', reason: '发送简历前需要完成安全验证'});
+  const containers = Array.from(document.querySelectorAll(
+    '.dialog-container,[role="dialog"],[class*="dialog"],[class*="popup"],[class*="layer"]'
+  )).filter(visible);
+  const root = containers[containers.length - 1] || document;
+  const confirm = Array.from(root.querySelectorAll('button,a,[role="button"]'))
+    .filter(visible)
+    .find((el) => /^(发送简历|发简历|投递简历|确认发送|确认|发送)$/.test(text(el))
+      && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
+  if (confirm) {
+    confirm.click();
+    return JSON.stringify({state: 'RESUME_CONFIRM_CLICKED'});
+  }
+  return JSON.stringify({state: 'WAITING_USER', reason: '请在 BOSS 会话窗口确认发送站内简历'});
 })()
 """
 
@@ -351,10 +445,12 @@ def submit_platform_application(
         agent_service.set_status(
             db, task, "RUNNING", progress=10, message=f"打开已登录的{label}页面"
         )
-        if app.status in ("PENDING", "FAILED"):
+        if app.status in ("PENDING", "FAILED", "WAITING_USER"):
             application_service.transition(
                 db, app, "SUBMITTING", operator="AGENT", comment=f"开始{label}自动投递"
             )
+        app.waiting_reason = None
+        app.error_message = None
         profile = (
             db.query(CandidateProfile)
             .filter(CandidateProfile.user_id == app.user_id, CandidateProfile.is_current.is_(True))
@@ -377,13 +473,23 @@ def submit_platform_application(
         except UserInterventionRequired as exc:
             db.rollback()
             app = db.get(Application, application_id)
-            app.note = f"等待人工接管：{str(exc)[:450]}"
-            db.commit()
+            reason = str(exc)[:500]
+            if app and app.status == "SUBMITTING":
+                application_service.transition(
+                    db,
+                    app,
+                    "WAITING_USER",
+                    operator="AGENT",
+                    comment=f"等待人工处理：{reason[:300]}",
+                )
+                app.waiting_reason = reason
+                app.note = f"等待人工接管：{reason[:450]}"
+                db.commit()
             task = agent_service.get_task(db, task_id)
             if task:
                 agent_service.set_status(
                     db, task, "WAITING_USER", progress=35,
-                    message=str(exc)[:500],
+                    message=reason,
                 )
             return
         except Exception as exc:  # noqa: BLE001
@@ -391,8 +497,10 @@ def submit_platform_application(
             db.rollback()
             app = db.get(Application, application_id)
             if app and app.status == "SUBMITTING":
+                error_text = str(exc)[:500]
+                app.error_message = error_text
                 application_service.transition(
-                    db, app, "FAILED", operator="AGENT", comment=f"自动投递失败：{str(exc)[:300]}"
+                    db, app, "FAILED", operator="AGENT", comment=f"自动投递失败：{error_text[:300]}"
                 )
             task = agent_service.get_task(db, task_id)
             if task:
@@ -401,13 +509,15 @@ def submit_platform_application(
 
         app = db.get(Application, application_id)
         app.sent_at = datetime.now()
-        app.note = "BOSS 已发起沟通" if job.source == "zhipin" else "智联招聘已投递在线简历"
+        app.waiting_reason = None
+        app.error_message = None
+        app.note = "BOSS 已发送沟通消息和站内简历" if job.source == "zhipin" else "智联招聘已投递在线简历"
         application_service.transition(
             db,
             app,
             "SUBMITTED",
             operator="AGENT",
-            comment=("BOSS 自动沟通消息已发送" if job.source == "zhipin" else "智联招聘在线简历已投递"),
+            comment=("BOSS 自动沟通消息和站内简历已发送" if job.source == "zhipin" else "智联招聘在线简历已投递"),
         )
         task = agent_service.get_task(db, task_id)
         if task:

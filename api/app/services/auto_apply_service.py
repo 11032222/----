@@ -690,7 +690,9 @@ def _cancel_batch_now(db: Session, batch: AutoApplyBatch) -> None:
         if item.status not in TERMINAL_ITEM_STATUSES:
             if item.status == "WAITING_USER" and item.application_id:
                 app = db.get(Application, item.application_id)
-                if app and app.status == "SUBMITTING":
+                if app and app.status in {"SUBMITTING", "WAITING_USER"}:
+                    if app.status == "WAITING_USER":
+                        app.waiting_reason = None
                     application_service.transition(
                         db,
                         app,
@@ -778,6 +780,7 @@ def recover_interrupted_batches(db: Session) -> int:
                 app = db.get(Application, item.application_id) if item.application_id else None
                 if app and app.status == "SUBMITTING":
                     app.status = "FAILED"
+                    app.error_message = "服务重启导致自动投递中断，请人工核验平台是否已发送"
                     app.note = "自动投递因服务重启中断，请人工核验平台是否已发送"
                     db.add(
                         ApplicationEvent(

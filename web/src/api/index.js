@@ -76,6 +76,7 @@ export const resumeAutoApplyBatch = (id) => request.post(`/auto-apply/batches/${
 // ===== 投递 =====
 export const createApplication = (data) => request.post('/applications', data)
 export const getApplications = (params) => request.get('/applications', { params })
+export const getApplicationSummary = (params) => request.get('/applications/summary', { params })
 export const getApplication = (id) => request.get(`/applications/${id}`)
 export const submitApplication = (id) => request.post(`/applications/${id}/submit`)
 export const submitPlatformApplication = (id, data = {}) =>
